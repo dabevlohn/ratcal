@@ -202,13 +202,6 @@ pub fn parse_duration(input: &str) -> Option<i64> {
     Some(total)
 }
 
-pub fn add_days_checked(date: NaiveDate, seconds: i64) -> Result<NaiveDateTime> {
-    let midnight = date
-        .and_hms_opt(0, 0, 0)
-        .ok_or_else(|| anyhow!("{}", i18n::tr(i18n::current(), Key::ErrInvalidDate)))?;
-    Ok(add_seconds(midnight, seconds))
-}
-
 pub fn shift_month(date: NaiveDate, delta_months: i32) -> NaiveDate {
     use chrono::Datelike;
     let total = date.year() * 12 + date.month0() as i32 + delta_months;

@@ -151,9 +151,11 @@ impl Mode {
     pub fn is_normal(&self) -> bool {
         matches!(self, Mode::Normal)
     }
+    #[cfg(test)]
     pub fn is_prompt(&self) -> bool {
         matches!(self, Mode::Prompt(_))
     }
+    #[cfg(test)]
     pub fn is_choice(&self) -> bool {
         matches!(self, Mode::Choice(_))
     }
@@ -2265,7 +2267,7 @@ mod tests {
         }
 
         let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        visit(&source, &concat!("r", "cal"));
+        visit(&source, concat!("r", "cal"));
     }
 
     #[test]

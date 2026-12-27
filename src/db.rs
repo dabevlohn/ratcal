@@ -86,6 +86,7 @@ impl Db {
         Ok(index)
     }
 
+    #[cfg(test)]
     pub fn add_timed(
         &mut self,
         start: NaiveDateTime,
@@ -95,6 +96,7 @@ impl Db {
         self.add(Event::timed(start, end, summary)?)
     }
 
+    #[cfg(test)]
     pub fn add_all_day(&mut self, date: NaiveDate, summary: impl Into<String>) -> Result<usize> {
         let id = self.next_event_id();
         self.add(Event::all_day(date, id, summary))
@@ -185,13 +187,6 @@ impl Db {
         let removed = candidate.remove(index);
         self.commit(candidate)?;
         Ok(removed)
-    }
-
-    pub fn replace_all(&mut self, events: Vec<Event>) -> Result<()> {
-        for event in &events {
-            event.validate()?;
-        }
-        self.commit(events)
     }
 
     fn commit(&mut self, candidate: Vec<Event>) -> Result<()> {

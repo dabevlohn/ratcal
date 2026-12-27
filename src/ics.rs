@@ -1172,10 +1172,6 @@ pub fn export_single(event: &Event, note: Option<&[u8]>) -> Result<String> {
     Ok(out)
 }
 
-pub fn unix_now_naive() -> NaiveDateTime {
-    Local::now().naive_local()
-}
-
 // Keep these imports usable by callers/tests.
 #[allow(dead_code)]
 fn _helpers(_: NaiveTime, _: i64) -> NaiveDateTime {

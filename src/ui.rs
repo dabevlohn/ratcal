@@ -34,7 +34,6 @@ pub fn base_style() -> Style {
 
 #[derive(Debug, Clone, Copy)]
 pub struct UiLayout {
-    pub main: Rect,
     pub hint: Rect,
     /// Calendar content area inside the reserved focus-frame margin.
     pub calendar: Rect,
@@ -47,6 +46,7 @@ pub struct UiLayout {
     pub note: Rect,
 }
 
+#[cfg(test)]
 pub fn layout(area: Rect) -> UiLayout {
     layout_with_width(area, DEFAULT_MIDDLE_WIDTH)
 }
@@ -121,7 +121,6 @@ pub fn layout_with_width(area: Rect, middle_width: u16) -> UiLayout {
         height: main.height,
     };
     UiLayout {
-        main,
         hint,
         calendar,
         calendar_frame,
@@ -388,8 +387,6 @@ pub fn note_anchor_at(wrapped: &WrappedNote, row: usize, col: usize) -> Option<N
 
 #[derive(Debug, Clone)]
 pub struct CalendarGeometry {
-    pub area: Rect,
-    pub header: Rect,
     pub grid_width: u16,
     pub weeks: Vec<NaiveDate>,
     pub cells: Vec<(Rect, NaiveDate)>,
@@ -432,15 +429,7 @@ pub fn calendar_geometry(area: Rect, selected_day: NaiveDate) -> CalendarGeometr
             }
         }
     }
-    let header = Rect {
-        x: area.x,
-        y: area.y,
-        width: area.width,
-        height: area.height.min(1),
-    };
     CalendarGeometry {
-        area,
-        header,
         grid_width,
         weeks,
         cells,
@@ -611,6 +600,7 @@ fn make_row(
     }
 }
 
+#[cfg(test)]
 pub fn build_rows(
     db: &Db,
     selected_day: NaiveDate,

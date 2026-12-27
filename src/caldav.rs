@@ -510,6 +510,7 @@ fn resolve_conflict(
     Ok(())
 }
 
+#[cfg(test)]
 pub fn sync_with_remote(
     db: &mut Db,
     remote: &mut dyn Remote,
@@ -518,6 +519,7 @@ pub fn sync_with_remote(
     sync_with_remote_logged(db, remote, state_file, &SyncLog::silent())
 }
 
+#[cfg(test)]
 pub fn sync_with_remote_logged(
     db: &mut Db,
     remote: &mut dyn Remote,
@@ -1033,10 +1035,6 @@ pub fn pending_local_deletions(db: &Db) -> usize {
         .filter(|entry| !local_uids.contains(&entry.uid))
         .filter(|entry| uids.insert(entry.uid.clone()))
         .count()
-}
-
-pub fn sync_default(db: &mut Db) -> Result<SyncReport> {
-    sync_default_logged(db, SyncLog::silent())
 }
 
 pub fn sync_default_logged(db: &mut Db, log: SyncLog) -> Result<SyncReport> {

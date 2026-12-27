@@ -39,6 +39,7 @@ fn consider(best: &mut Option<(NaiveDateTime, String)>, time: NaiveDateTime, sum
     }
 }
 
+#[cfg(test)]
 pub fn format_next(now: NaiveDateTime, found: Option<(NaiveDateTime, String)>) -> String {
     format_next_locale(now, found, crate::i18n::Locale::En)
 }

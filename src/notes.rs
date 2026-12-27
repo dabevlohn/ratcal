@@ -44,6 +44,7 @@ pub struct PendingNote {
 }
 
 impl PendingNote {
+    #[cfg(test)]
     pub fn target_path(&self) -> PathBuf {
         self.notes_dir.join(&self.token)
     }
