@@ -54,7 +54,7 @@ macro_rules! define_keys {
 
 define_keys! {
     EmptyEvents => "No events", "Нет событий";
-    TodayLine => "today {} {} {}  events: {}", "сегодня {} {} {}  событий: {}";
+    TodayLine => "today                  {} {} {}          events: {}", "сегодня                {} {} {}        событий: {}";
     EventsHeader => " Events", " События";
     NoteTitle => "Note", "Заметка";
     HintCalendar => "q Quit Tab Events a Add ^G Today hjkl Move s Sync", "q Выход Tab События a Добавить ^G Сегодня hjkl Ход s Синх.";

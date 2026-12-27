@@ -1,11 +1,11 @@
 use std::collections::{BTreeMap, HashSet};
 
 use chrono::{Datelike, Duration, NaiveDate, Timelike};
-use ratatui::Frame;
 use ratatui::layout::{Alignment, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, BorderType, Clear, Padding, Paragraph};
+use ratatui::Frame;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -978,20 +978,6 @@ fn render_today(frame: &mut Frame, app: &App, area: Rect) {
     let digits = crate::bigdigits::render(app.today.day());
     let can_show_digits = area.height as usize >= lines.len() + digits.len();
     let base = base_style();
-    for (index, line) in lines.iter().enumerate() {
-        if index as u16 >= area.height {
-            break;
-        }
-        frame.render_widget(
-            Paragraph::new(Line::from(Span::styled(line.clone(), base))),
-            Rect {
-                x: area.x,
-                y: area.y + index as u16,
-                width: area.width,
-                height: 1,
-            },
-        );
-    }
     if can_show_digits {
         let digit_width = digits
             .first()
@@ -999,7 +985,8 @@ fn render_today(frame: &mut Frame, app: &App, area: Rect) {
             .unwrap_or(0)
             .min(area.width);
         let x = area.x + (area.width - digit_width) / 2;
-        let y = area.y + lines.len() as u16;
+        // let y = area.y + lines.len() as u16;
+        let y = area.y;
         for (row, line) in digits.iter().enumerate() {
             frame.render_widget(
                 Paragraph::new(Line::from(Span::styled(line.clone(), base))),
@@ -1011,6 +998,20 @@ fn render_today(frame: &mut Frame, app: &App, area: Rect) {
                 },
             );
         }
+    }
+    for (index, line) in lines.iter().enumerate() {
+        if index as u16 >= area.height {
+            break;
+        }
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(line.clone(), base))),
+            Rect {
+                x: area.x,
+                y: area.y + index as u16 + digits.len() as u16,
+                width: area.width,
+                height: 1,
+            },
+        );
     }
 }
 
@@ -1245,9 +1246,9 @@ mod tests {
     use crate::app::App;
     use crate::db::Db;
     use chrono::NaiveDate;
-    use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use ratatui::buffer::Buffer;
+    use ratatui::Terminal;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -1362,16 +1363,12 @@ mod tests {
             .collect();
         assert_eq!(selected_rows.first().unwrap().kind, RowKind::Border);
         assert_eq!(selected_rows.last().unwrap().kind, RowKind::Border);
-        assert!(
-            selected_rows
-                .iter()
-                .any(|r| r.text.contains("Второй") && r.selected)
-        );
-        assert!(
-            !rows
-                .iter()
-                .any(|r| r.day == date(2026, 12, 24) && r.kind == RowKind::Border)
-        );
+        assert!(selected_rows
+            .iter()
+            .any(|r| r.text.contains("Второй") && r.selected));
+        assert!(!rows
+            .iter()
+            .any(|r| r.day == date(2026, 12, 24) && r.kind == RowKind::Border));
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
