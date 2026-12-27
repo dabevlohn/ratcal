@@ -34,36 +34,125 @@ pub enum Command {
     Sync { dry_run: bool },
 }
 
-pub fn usage() -> String {
-    let locale = crate::i18n::current();
-    let usage = crate::i18n::trf(
-        locale,
-        crate::i18n::Key::UsageLine,
-        &[&crate::app::app_name()],
-    );
-    format!(
-        "{usage}\n\
-  -i FILE        {import}\n\
-  -x             {export}\n\
-  --all          {all}\n\
-  --id ID        {id}\n\
-  --date DATE    {date}\n\
-  -o FILE        {output}\n\
-  -n, --next     {next}\n\
-  --sync         {sync}\n\
-  -h, --help     {help}\n\
-  -v, --version  {version}\n",
-        import = crate::i18n::tr(locale, crate::i18n::Key::UsageImport),
-        export = crate::i18n::tr(locale, crate::i18n::Key::UsageExport),
-        all = crate::i18n::tr(locale, crate::i18n::Key::UsageAll),
-        id = crate::i18n::tr(locale, crate::i18n::Key::UsageId),
-        date = crate::i18n::tr(locale, crate::i18n::Key::UsageDate),
-        output = crate::i18n::tr(locale, crate::i18n::Key::UsageOutput),
-        next = crate::i18n::tr(locale, crate::i18n::Key::UsageNext),
-        sync = crate::i18n::tr(locale, crate::i18n::Key::UsageSync),
-        help = crate::i18n::tr(locale, crate::i18n::Key::UsageHelp),
-        version = crate::i18n::tr(locale, crate::i18n::Key::UsageVersion),
-    )
+const USAGE_WIDTH: usize = 80;
+
+fn wrap_line(prefix: &str, text: &str, width: usize) -> Vec<String> {
+    let prefix_len = prefix.chars().count();
+    let avail = width.saturating_sub(prefix_len).max(1);
+    let mut lines = Vec::new();
+    let mut current = String::new();
+    let mut current_len = 0usize;
+    for word in text.split_whitespace() {
+        let word_len = word.chars().count();
+        if current_len > 0 && current_len + 1 + word_len <= avail {
+            current.push(' ');
+            current.push_str(word);
+            current_len += 1 + word_len;
+            continue;
+        }
+        if current_len > 0 {
+            lines.push(format!("{prefix}{current}"));
+            current.clear();
+        }
+        if word_len <= avail {
+            current.push_str(word);
+            current_len = word_len;
+        } else {
+            let chars: Vec<char> = word.chars().collect();
+            let mut start = 0usize;
+            while start + avail < chars.len() {
+                let chunk: String = chars[start..start + avail].iter().collect();
+                lines.push(format!("{prefix}{chunk}"));
+                start += avail;
+            }
+            current = chars[start..].iter().collect();
+            current_len = chars.len() - start;
+        }
+    }
+    if current_len > 0 || text.trim().is_empty() {
+        lines.push(format!("{prefix}{current}"));
+    }
+    lines
+}
+
+/// Render the full help text (sections, aligned option columns, wrapped to 80
+/// columns) in the active locale.
+pub fn print_usage() -> String {
+    usage_for(i18n::current())
+}
+
+fn usage_for(locale: i18n::Locale) -> String {
+    let app = crate::app::app_name();
+    let mut out = String::new();
+
+    out.push_str(i18n::tr(locale, Key::UsageHeading));
+    out.push('\n');
+    let invocation = i18n::trf(locale, Key::UsageInvocation, &[&app]);
+    for line in wrap_line("  ", &invocation, USAGE_WIDTH) {
+        out.push_str(&line);
+        out.push('\n');
+    }
+    out.push('\n');
+
+    out.push_str(i18n::tr(locale, Key::UsageOptionsHeading));
+    out.push('\n');
+    let options: [(&str, Key); 11] = [
+        ("-i, --import FILE", Key::UsageImport),
+        ("-x, --export", Key::UsageExport),
+        ("--all", Key::UsageAll),
+        ("--id ID...", Key::UsageId),
+        ("--date DATE...", Key::UsageDate),
+        ("-o, --output FILE", Key::UsageOutput),
+        ("-n, --next", Key::UsageNext),
+        ("--sync", Key::UsageSync),
+        ("--dry-run", Key::UsageDryRun),
+        ("-h, --help", Key::UsageHelp),
+        ("-v, --version", Key::UsageVersion),
+    ];
+    let max_flag = options
+        .iter()
+        .map(|(flag, _)| flag.chars().count())
+        .max()
+        .unwrap_or(0);
+    let desc_col = 2 + max_flag + 2;
+    for (flag, key) in options {
+        let flag_len = flag.chars().count();
+        let padding = " ".repeat(desc_col - 2 - flag_len);
+        let first_prefix = format!("  {flag}{padding}");
+        let continuation = " ".repeat(desc_col);
+        let description = i18n::tr(locale, key);
+        let description_width = USAGE_WIDTH.saturating_sub(desc_col);
+        for (index, line) in wrap_line("", description, description_width)
+            .into_iter()
+            .enumerate()
+        {
+            if index == 0 {
+                out.push_str(&first_prefix);
+            } else {
+                out.push_str(&continuation);
+            }
+            out.push_str(&line);
+            out.push('\n');
+        }
+    }
+    out.push('\n');
+
+    out.push_str(i18n::tr(locale, Key::UsageExamplesHeading));
+    out.push('\n');
+    let examples = [
+        app.clone(),
+        format!("{app} -i events.ics"),
+        format!("{app} -x -o events.ics"),
+        format!("{app} --sync --dry-run"),
+        format!("{app} -n"),
+    ];
+    for example in examples {
+        for line in wrap_line("  ", &example, USAGE_WIDTH) {
+            out.push_str(&line);
+            out.push('\n');
+        }
+    }
+    out
 }
 
 fn parse_date_arg(value: &str) -> Result<chrono::NaiveDate> {
@@ -168,7 +257,7 @@ pub fn parse_args(args: &[String]) -> Result<Command> {
             _ if arg.starts_with("--date=") => {
                 dates.push(parse_date_arg(&arg[7..])?);
             }
-            _ => bail!("{}", tf(Key::CliUnknownOption, &[arg, &usage()])),
+            _ => bail!("{}", tf(Key::CliUnknownOption, &[arg, &print_usage()])),
         }
         i += 1;
     }
@@ -251,7 +340,7 @@ pub fn run_command(command: Command) -> Result<()> {
     match command {
         Command::Tui => unreachable!("TUI handled by main"),
         Command::Help => {
-            print!("{}", usage());
+            print!("{}", print_usage());
             Ok(())
         }
         Command::Version => {
@@ -332,5 +421,87 @@ mod tests {
         assert!(parse_args(&args(&["-x", "--all", "--date", "2026-12-24", "-o", "a"])).is_err());
         assert!(parse_args(&args(&["-n", "--sync"])).is_err());
         assert_eq!(parse_args(&args(&["-n"])).unwrap(), Command::Next);
+    }
+
+    #[test]
+    fn usage_sections_columns_and_width_in_both_locales() {
+        for (locale, usage_heading, options_heading, examples_heading, flag_word) in [
+            (
+                i18n::Locale::En,
+                "Usage",
+                "Options",
+                "Examples",
+                "import events",
+            ),
+            (
+                i18n::Locale::Ru,
+                "Использование",
+                "Параметры",
+                "Примеры",
+                "импортировать события",
+            ),
+        ] {
+            let text = usage_for(locale);
+            assert!(
+                text.lines().all(|line| line.chars().count() <= 80),
+                "{text}"
+            );
+            assert!(text.lines().any(|line| line == usage_heading), "{text}");
+            assert!(text.lines().any(|line| line == options_heading), "{text}");
+            assert!(text.lines().any(|line| line == examples_heading), "{text}");
+            let option_lines: Vec<&str> = text
+                .lines()
+                .skip_while(|line| *line != options_heading)
+                .skip(1)
+                .take_while(|line| !line.is_empty())
+                .collect();
+            let desc_col = option_lines
+                .iter()
+                .find(|line| line.starts_with("  -i, --import FILE"))
+                .and_then(|line| line.find(flag_word))
+                .unwrap();
+            for label in [
+                "-i, --import FILE",
+                "-x, --export",
+                "--all",
+                "--id ID...",
+                "--date DATE...",
+                "-o, --output FILE",
+                "-n, --next",
+                "--sync",
+                "--dry-run",
+                "-h, --help",
+                "-v, --version",
+            ] {
+                let line = option_lines
+                    .iter()
+                    .find(|line| line.starts_with(&format!("  {label} ")))
+                    .unwrap_or_else(|| panic!("missing option {label} in {text}"));
+                let desc_start = line
+                    .char_indices()
+                    .skip_while(|(index, _)| *index < desc_col - 2)
+                    .find(|(_, ch)| !ch.is_whitespace())
+                    .map(|(index, _)| index)
+                    .unwrap();
+                assert_eq!(
+                    line.chars().take(desc_start).count(),
+                    desc_col,
+                    "option description not aligned: {line:?}"
+                );
+            }
+            assert!(text.contains(flag_word), "{text}");
+            assert!(
+                text.lines().any(|line| line.starts_with("  ")
+                    && line.trim().starts_with(&crate::app::app_name())),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_option_error_includes_wrapped_usage() {
+        let err = parse_args(&args(&["--bogus"])).unwrap_err().to_string();
+        assert!(err.contains("--bogus"), "{err}");
+        assert!(err.contains(&print_usage()), "{err}");
     }
 }

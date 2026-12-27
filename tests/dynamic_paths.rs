@@ -104,14 +104,29 @@ fn cli_usage_and_next_follow_the_locale() {
     let english = run_binary_locale(&root, binary, &["-h"], "C");
     assert!(english.status.success());
     let english = String::from_utf8_lossy(&english.stdout);
-    assert!(english.contains("Usage: carcurse [OPTIONS]"));
-    assert!(english.contains("print this help"));
+    assert!(english.contains("Usage\n  carcurse [OPTIONS]"), "{english}");
+    assert!(english.contains("Options\n"), "{english}");
+    assert!(english.contains("Examples\n"), "{english}");
+    assert!(english.contains("print this help"), "{english}");
+    assert!(
+        english.lines().all(|line| line.chars().count() <= 80),
+        "{english}"
+    );
 
     let russian = run_binary_locale(&root, binary, &["-h"], "ru_RU.UTF-8");
     assert!(russian.status.success());
     let russian = String::from_utf8_lossy(&russian.stdout);
-    assert!(russian.contains("Использование: carcurse [ПАРАМЕТРЫ]"));
-    assert!(russian.contains("показать эту справку"));
+    assert!(
+        russian.contains("Использование\n  carcurse [ПАРАМЕТРЫ]"),
+        "{russian}"
+    );
+    assert!(russian.contains("Параметры\n"), "{russian}");
+    assert!(russian.contains("Примеры\n"), "{russian}");
+    assert!(russian.contains("показать эту справку"), "{russian}");
+    assert!(
+        russian.lines().all(|line| line.chars().count() <= 80),
+        "{russian}"
+    );
 
     let start = chrono::Local::now().naive_local() + chrono::Duration::minutes(5);
     let ics = root.join("next.ics");

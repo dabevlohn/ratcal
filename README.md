@@ -1,45 +1,50 @@
-# rcal
-Rust-клон calcurse (ratatui): календарь, события, заметки, ICS и ручная синхронизация CalDAV.
-Данные: `~/.local/share/rcal/` (`apts`, `meta.toml`, `notes/`, `caldav-state.toml`).
+# ratcal
 
-## Запуск и флаги
-```text
-rcal                                   # TUI
-rcal -i FILE.ics                       # импорт (VTODO пропускается с отчётом)
-rcal -x [--all|--id ID...|--date YYYY-MM-DD...] -o FILE.ics
-rcal -n | --next                       # ближайшая встреча за 24 часа
-rcal --sync                            # синхронизация CalDAV (подробный лог в терминал)
-rcal -h | --help
-rcal -v | --version
-```
+Terminal calendar (Rust, ratatui): events, notes, iCalendar import/export, manual CalDAV sync.
+Data: `$XDG_DATA_HOME/ratcal/` (`apts`, `meta.toml`, `notes/`, `caldav-state.toml`).
+Config: `$XDG_CONFIG_HOME/ratcal/config.toml`, created as a `0600` template on first use.
+Both directories follow the executable name.
 
-Без селектора `-x` экспортирует все события. `--id` — id события на весь день.
-Повторяющиеся события, заметки (`DESCRIPTION`), UID и `LAST-MODIFIED` переживают round-trip.
-## Клавиши TUI
+## Usage
 
-- `Tab` — календарь/события; `q` — выход; мышь: клик по дню/событию/заголовку, колесо.
-- Календарь: `hjkl`/стрелки, `t/T` день, `w/W` неделя, `m/M` месяц, `y/Y` год, `^G` сегодня.
-- События: `a` добавить, `e` изменить, `d` удалить, `v`/`Enter` просмотр заметки.
-- `n` заметка (`$EDITOR`), `Space` отметить событие, `i` импорт, `x` экспорт, `s` синхронизация.
-- В формах: `Enter` подтвердить, `Esc` отменить, `^U/^K/^W` — редактирование строки.
+    ratcal                                      # TUI
+    ratcal -i FILE.ics                          # import (VTODO skipped with a report)
+    ratcal -x [--all|--id ID...|--date YYYY-MM-DD...] -o FILE.ics
+    ratcal -n | --next                          # next appointment within 24 hours
+    ratcal --sync [--dry-run]                   # manual CalDAV sync (verbose log)
+    ratcal -h | --help
+    ratcal -v | --version
 
-## CalDAV
-`~/.config/rcal/config.toml` (создаётся шаблон `0600`, если файла нет):
+Flags: `-i/--import`, `-x/--export`, `--all`, `--id`, `--date`, `-o/--output`, `-n/--next`, `--sync`,
+`--dry-run`, `-h/--help`, `-v/--version`. `-x` without a selector exports all events. Recurring
+events, notes (`DESCRIPTION`), UIDs and `LAST-MODIFIED` survive round-trips.
+
+## TUI keys
+
+- `Tab` switches calendar/events/note; `q` quits; mouse clicks and wheel work.
+- Calendar: `hjkl`/arrows, `t/T` day, `w/W` week, `m/M` month, `y/Y` year, `Ctrl+G` today.
+- Events: `a` add, `e` edit, `d` delete, `v`/`Enter` view note, `n` edit note (`$EDITOR`),
+  `Space` mark, `i` import, `x` export, `s` sync.
+- Forms: `Enter` confirm, `Esc` cancel, `Ctrl+U/K/W` edit the line.
+
+## Configuration
 
 ```toml
+[ui]
+middle_width = 36             # events column: default 36, clamped to 20..=80
 [caldav]
 url = "https://example.com/dav/calendar/"
 username = "user"
-password = "secret"          # или password_cmd = "pass show caldav" (приоритетнее)
-verify_tls = true
+password = "secret"           # or password_cmd = "pass show caldav" (takes priority)
+verify_tls = true             # false is insecure and logs a warning
 ```
-Синк запускается только вручную (`--sync` или `s` в UI). v1 не распространяет удаления;
-конфликт UID решается по `LAST-MODIFIED`, проигравшая версия сохраняется с новым UID.
-Во время синхронизации в терминал подробно пишутся HTTP-запросы/ответы, фильтрация
-ресурсов PROPFIND, операции GET/PUT и решения по конфликтам. В TUI на время синка
-экран приостанавливается, чтобы лог был виден в терминале.
-URL поддерживает только `http`/`https` без `userinfo`, query и fragment; абсолютные
-`href` с другого origin отклоняются, query в логах редактируется, управляющие символы
-из ответов сервера/импорта не выводятся в терминал как есть. `verify_tls = false`
-включает небезопасный режим и сопровождается предупреждением в логе; файлы данных
-(`apts`, `meta.toml`, `caldav-state.toml`, заметки) создаются с правами `0600`.
+
+## Locale and CalDAV sync
+
+The first non-empty of `LC_ALL`, `LC_MESSAGES`, `LANG` picks the UI language: `ru` for Russian,
+everything else (including `C`/`POSIX`) for English.
+
+Sync runs only manually; conflicts resolve by `LAST-MODIFIED`. A local deletion sends `DELETE`
+with `If-Match`; `412` restores the remote version instead, `404` drops the state entry. The
+deletion step aborts when the local DB is empty while state is non-empty, `--dry-run` prints the
+plan only, and the TUI asks for confirmation before deleting more than 5 events.

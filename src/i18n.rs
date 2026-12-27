@@ -133,7 +133,10 @@ define_keys! {
     ConfigParse => "could not parse {}", "не удалось разобрать {}";
     ConfigUrlEmpty => "[caldav] url must not be empty", "адрес [caldav] url не должен быть пустым";
 
-    UsageLine => "Usage: {} [OPTIONS]", "Использование: {} [ПАРАМЕТРЫ]";
+    UsageHeading => "Usage", "Использование";
+    UsageInvocation => "{} [OPTIONS]", "{} [ПАРАМЕТРЫ]";
+    UsageOptionsHeading => "Options", "Параметры";
+    UsageExamplesHeading => "Examples", "Примеры";
     UsageImport => "import events from an iCalendar file", "импортировать события из файла iCalendar";
     UsageExport => "export events to iCalendar (-o FILE required)", "экспортировать события в iCalendar (нужен -o FILE)";
     UsageAll => "export all events (default for -x)", "экспортировать все события (по умолчанию для -x)";
