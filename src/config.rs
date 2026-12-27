@@ -102,9 +102,30 @@ pub struct Config {
     pub caldav: Option<CaldavConfig>,
 }
 
+/// Per-application configuration directory under the platform config root.
+pub fn config_dir() -> Result<PathBuf> {
+    let base = dirs::config_dir().context("could not determine the user config directory")?;
+    Ok(base.join(crate::app::app_name()))
+}
+
+/// Per-application data directory under the platform data root.
+pub fn data_dir() -> Result<PathBuf> {
+    let base = dirs::data_dir().context("could not determine the user data directory")?;
+    Ok(base.join(crate::app::app_name()))
+}
+
 pub fn default_config_path() -> Result<PathBuf> {
-    let dir = dirs::config_dir().context("could not determine the user config directory")?;
-    Ok(dir.join(crate::app::app_name()).join("config.toml"))
+    Ok(config_dir()?.join("config.toml"))
+}
+
+/// Create the configuration directory and commented template if they do not
+/// exist yet. Intended for the first invocation of any operational command.
+pub fn ensure_default() -> Result<PathBuf> {
+    let path = default_config_path()?;
+    if !path.exists() {
+        create_template(&path)?;
+    }
+    Ok(path)
 }
 
 fn ensure_private(path: &Path) -> Result<()> {
@@ -194,6 +215,15 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir.join("config.toml")
+    }
+
+    #[test]
+    fn default_paths_are_scoped_by_executable_name() {
+        let name = crate::app::app_name();
+        let config = default_config_path().unwrap();
+        assert!(config.ends_with(Path::new(&name).join("config.toml")));
+        let data = data_dir().unwrap();
+        assert!(data.ends_with(&name));
     }
 
     #[test]

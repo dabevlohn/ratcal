@@ -129,6 +129,7 @@ fn restore_terminal() {
 }
 
 fn run() -> Result<()> {
+    config::ensure_default()?;
     let db = Db::open_default()?;
     let mut app = App::new(db);
     let mut session = TerminalSession::enter()?;

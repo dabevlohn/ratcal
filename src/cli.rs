@@ -206,6 +206,9 @@ pub fn export_indices(db: &Db, select: &ExportSelect) -> Vec<usize> {
 }
 
 pub fn run_command(command: Command) -> Result<()> {
+    if !matches!(&command, Command::Help | Command::Version) {
+        crate::config::ensure_default()?;
+    }
     match command {
         Command::Tui => unreachable!("TUI handled by main"),
         Command::Help => {

@@ -45,10 +45,7 @@ impl Db {
     }
 
     pub fn default_path() -> Result<PathBuf> {
-        let data = dirs::data_local_dir()
-            .or_else(dirs::data_dir)
-            .context("could not determine the user data directory")?;
-        Ok(data.join(crate::app::app_name()).join("apts"))
+        Ok(crate::config::data_dir()?.join("apts"))
     }
 
     pub fn open_default() -> Result<Self> {
