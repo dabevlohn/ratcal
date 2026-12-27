@@ -1147,7 +1147,7 @@ mod tests {
 
     fn test_app(name: &str) -> (App, PathBuf) {
         let dir = std::env::temp_dir().join(format!(
-            "rcal-render-test-{}-{}-{}",
+            "calendar-render-test-{}-{}-{}",
             name,
             std::process::id(),
             TEMP_ID.fetch_add(1, Ordering::Relaxed)

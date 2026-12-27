@@ -113,7 +113,11 @@ pub fn prepare_note_edit(
         }
         None => Vec::new(),
     };
-    let edit_path = create_private_temp(&env::temp_dir(), "rcal-note", &contents)?;
+    let edit_path = create_private_temp(
+        &env::temp_dir(),
+        &format!("{}-note", crate::app::app_id()),
+        &contents,
+    )?;
     Ok(PendingNote {
         event_index,
         token: token.to_string(),
@@ -155,7 +159,7 @@ pub fn run_editor(path: &Path) -> Result<(), String> {
     let status = Command::new("sh")
         .arg("-c")
         .arg(format!("{editor} \"$1\""))
-        .arg("rcal-editor")
+        .arg(format!("{}-editor", crate::app::app_id()))
         .arg(path)
         .status()
         .map_err(|err| format!("не удалось запустить редактор: {err}"))?;
@@ -175,7 +179,7 @@ mod tests {
 
     fn temp_dir(name: &str) -> PathBuf {
         let dir = env::temp_dir().join(format!(
-            "rcal-notes-test-{}-{}-{}",
+            "calendar-notes-test-{}-{}-{}",
             name,
             std::process::id(),
             TEST_ID.fetch_add(1, Ordering::Relaxed)

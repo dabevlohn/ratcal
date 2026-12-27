@@ -67,7 +67,7 @@ mod tests {
 
     fn temp_db(name: &str) -> (Db, PathBuf) {
         let dir = std::env::temp_dir().join(format!(
-            "rcal-next-test-{}-{}-{}",
+            "calendar-next-test-{}-{}-{}",
             name,
             std::process::id(),
             TEST_ID.fetch_add(1, Ordering::Relaxed)

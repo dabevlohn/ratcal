@@ -1,5 +1,6 @@
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
 
 use chrono::{Local, NaiveDate, NaiveDateTime};
 use crossterm::event::{
@@ -12,6 +13,42 @@ use crate::input::{days_shift, parse_end, parse_start, parse_start_edit, shift_m
 use crate::model::{Event, duration_between};
 use crate::notes::{self, PendingNote};
 use crate::ui::{self, RowKind};
+
+/// Name of the running executable: file stem of `argv[0]` without resolving
+/// symlinks, falling back to the Cargo package name when it is unavailable.
+pub fn app_name() -> String {
+    let arg0 = std::env::args_os().next();
+    app_name_from(arg0.as_deref())
+}
+
+fn app_name_from(arg0: Option<&OsStr>) -> String {
+    arg0.and_then(|value| Path::new(value).file_stem())
+        .and_then(OsStr::to_str)
+        .filter(|name| !name.is_empty())
+        .unwrap_or(env!("CARGO_PKG_NAME"))
+        .to_string()
+}
+
+/// Executable name restricted to characters that are safe in UIDs, HTTP
+/// headers and file-name prefixes.
+pub fn app_id() -> String {
+    let mapped: String = app_name()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let trimmed = mapped.trim_matches(|c| c == '-' || c == '.');
+    if trimmed.is_empty() {
+        "calendar".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Focus {
@@ -1437,7 +1474,7 @@ mod tests {
 
     fn test_app(name: &str) -> (App, PathBuf) {
         let dir = std::env::temp_dir().join(format!(
-            "rcal-ui-test-{}-{}-{}",
+            "calendar-ui-test-{}-{}-{}",
             name,
             std::process::id(),
             TEMP_ID.fetch_add(1, Ordering::Relaxed)
@@ -2148,5 +2185,39 @@ mod tests {
         assert!(app.note_scroll < before);
         assert_eq!(app.scroll, 0);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn app_name_comes_from_argv0_stem_with_fallback() {
+        assert_eq!(app_name_from(Some(OsStr::new("/tmp/calendar"))), "calendar");
+        assert_eq!(
+            app_name_from(Some(OsStr::new("/tmp/calendar.bin"))),
+            "calendar"
+        );
+        assert_eq!(app_name_from(Some(OsStr::new("relative.name"))), "relative");
+        assert_eq!(app_name_from(Some(OsStr::new(""))), env!("CARGO_PKG_NAME"));
+        assert_eq!(app_name_from(None), env!("CARGO_PKG_NAME"));
+    }
+
+    #[test]
+    fn source_has_no_legacy_project_name_literal() {
+        fn visit(dir: &Path, legacy: &str) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    visit(&path, legacy);
+                } else if path.extension().is_some_and(|ext| ext == "rs") {
+                    let text = std::fs::read_to_string(&path).unwrap();
+                    assert!(
+                        !text.to_ascii_lowercase().contains(legacy),
+                        "legacy project name found in {}",
+                        path.display()
+                    );
+                }
+            }
+        }
+
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        visit(&source, &concat!("r", "cal"));
     }
 }

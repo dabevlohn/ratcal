@@ -48,7 +48,7 @@ impl Db {
         let data = dirs::data_local_dir()
             .or_else(dirs::data_dir)
             .context("could not determine the user data directory")?;
-        Ok(data.join("rcal").join("apts"))
+        Ok(data.join(crate::app::app_name()).join("apts"))
     }
 
     pub fn open_default() -> Result<Self> {
@@ -161,7 +161,8 @@ impl Db {
             let base = crate::meta::fingerprint(event);
             let mut n = 0u64;
             let uid = loop {
-                let uid = format!("rcal-{}-{}@rcal", crate::ics::stable_hash(&base), n);
+                let id = crate::app::app_id();
+                let uid = format!("{id}-{}-{}@{id}", crate::ics::stable_hash(&base), n);
                 if !used.contains(&uid) {
                     break uid;
                 }
@@ -325,7 +326,7 @@ mod tests {
 
     fn temp_path(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
-            "rcal-test-{}-{}-{}",
+            "calendar-db-test-{}-{}-{}",
             name,
             std::process::id(),
             TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)

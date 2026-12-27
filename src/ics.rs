@@ -1135,12 +1135,15 @@ fn export_order(events: &[Event], indices: &[usize]) -> Vec<usize> {
     ordered
 }
 
+fn prodid() -> String {
+    format!("-//calcurse//NONSGML {}//EN", crate::app::app_id())
+}
+
 pub fn export_events(db: &mut Db, indices: &[usize]) -> Result<String> {
     db.ensure_uids(indices)?;
     let notes_dir = notes::notes_dir(db.path());
     let ordered = export_order(db.events(), indices);
-    let mut out =
-        String::from("BEGIN:VCALENDAR\nVERSION:2.0\nPRODID:-//calcurse//NONSGML rcal//EN\n");
+    let mut out = format!("BEGIN:VCALENDAR\nVERSION:2.0\nPRODID:{}\n", prodid());
     for index in ordered {
         let event = &db.events()[index];
         let note = event
@@ -1163,8 +1166,7 @@ pub fn export_to_file(db: &mut Db, indices: &[usize], path: &Path) -> Result<()>
 }
 
 pub fn export_single(event: &Event, note: Option<&[u8]>) -> Result<String> {
-    let mut out =
-        String::from("BEGIN:VCALENDAR\nVERSION:2.0\nPRODID:-//calcurse//NONSGML rcal//EN\n");
+    let mut out = format!("BEGIN:VCALENDAR\nVERSION:2.0\nPRODID:{}\n", prodid());
     out.push_str(&encode_event(event, note)?);
     out.push_str("END:VCALENDAR\n");
     Ok(out)
@@ -1192,7 +1194,7 @@ mod tests {
 
     fn temp_db(name: &str) -> (Db, PathBuf) {
         let dir = std::env::temp_dir().join(format!(
-            "rcal-ics-test-{}-{}-{}",
+            "calendar-ics-test-{}-{}-{}",
             name,
             std::process::id(),
             TEST_ID.fetch_add(1, Ordering::Relaxed)

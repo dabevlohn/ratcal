@@ -25,7 +25,9 @@ pub enum Command {
     Sync,
 }
 
-pub const USAGE: &str = "Usage: rcal [OPTIONS]\n\
+pub fn usage() -> String {
+    format!(
+        "Usage: {} [OPTIONS]\n\
   -i FILE        import events from an iCalendar file\n\
   -x             export events to iCalendar (-o FILE required)\n\
   --all          export all events (default for -x)\n\
@@ -35,7 +37,10 @@ pub const USAGE: &str = "Usage: rcal [OPTIONS]\n\
   -n, --next     print the next appointment within 24 hours\n\
   --sync         synchronize with CalDAV\n\
   -h, --help     print this help\n\
-  -v, --version  print version\n";
+  -v, --version  print version\n",
+        crate::app::app_name()
+    )
+}
 
 fn parse_date_arg(value: &str) -> Result<chrono::NaiveDate> {
     let mut parts = value.split('-');
@@ -127,7 +132,7 @@ pub fn parse_args(args: &[String]) -> Result<Command> {
             _ if arg.starts_with("--date=") => {
                 dates.push(parse_date_arg(&arg[7..])?);
             }
-            _ => bail!("unknown option: {arg}\n{USAGE}"),
+            _ => bail!("unknown option: {arg}\n{}", usage()),
         }
         i += 1;
     }
@@ -204,11 +209,11 @@ pub fn run_command(command: Command) -> Result<()> {
     match command {
         Command::Tui => unreachable!("TUI handled by main"),
         Command::Help => {
-            print!("{USAGE}");
+            print!("{}", usage());
             Ok(())
         }
         Command::Version => {
-            println!("rcal {}", env!("CARGO_PKG_VERSION"));
+            println!("{} {}", crate::app::app_name(), env!("CARGO_PKG_VERSION"));
             Ok(())
         }
         Command::Import { file } => {

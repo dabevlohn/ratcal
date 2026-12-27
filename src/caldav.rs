@@ -187,7 +187,7 @@ impl SyncLog {
     }
 
     pub fn stderr() -> Self {
-        Self::custom(|line| eprintln!("rcal sync: {line}"))
+        Self::custom(|line| eprintln!("{} sync: {line}", crate::app::app_name()))
     }
 
     pub fn custom<F>(sink: F) -> Self
@@ -348,9 +348,10 @@ fn generate_uid(db: &Db, state: &StateStore, seed: &str) -> String {
         .chain(state.iter().map(|e| e.uid.clone()))
         .collect();
     let base = stable_hash(seed);
+    let app_id = crate::app::app_id();
     let mut n = 0u64;
     loop {
-        let uid = format!("rcal-sync-{base}-{n}@rcal");
+        let uid = format!("{app_id}-sync-{base}-{n}@{app_id}");
         if !used.contains(&uid) {
             used.insert(uid.clone());
             return uid;
@@ -1218,10 +1219,10 @@ impl HttpRemote {
                 "HTTP request: {method} {display_url} (headers: [{header_summary}])"
             )),
         }
-        let mut req = self
-            .agent
-            .request(method, &url)
-            .set("User-Agent", concat!("rcal/", env!("CARGO_PKG_VERSION")));
+        let mut req = self.agent.request(method, &url).set(
+            "User-Agent",
+            &format!("{}/{}", crate::app::app_id(), env!("CARGO_PKG_VERSION")),
+        );
         if let Some(auth) = &self.auth {
             req = req.set("Authorization", auth);
         }
@@ -1563,7 +1564,7 @@ mod tests {
 
     fn temp_dir(name: &str) -> (PathBuf, PathBuf) {
         let dir = std::env::temp_dir().join(format!(
-            "rcal-caldav-test-{}-{}-{}",
+            "calendar-caldav-test-{}-{}-{}",
             name,
             std::process::id(),
             TEST_ID.fetch_add(1, Ordering::Relaxed)

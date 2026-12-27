@@ -5,11 +5,11 @@ use crossterm::cursor;
 use crossterm::event::{self, DisableMouseCapture, EnableMouseCapture, Event};
 use crossterm::execute;
 use crossterm::terminal::{
-    disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
+    EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
+use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use ratatui::layout::Rect;
-use ratatui::Terminal;
 
 mod app;
 mod apts;
@@ -191,7 +191,11 @@ fn main() {
         other => cl::run_command(other),
     });
     if let Err(err) = result {
-        eprintln!("rcal: {}", uui::sanitize_line(&format!("{err:#}")));
+        eprintln!(
+            "{}: {}",
+            app::app_name(),
+            uui::sanitize_line(&format!("{err:#}"))
+        );
         std::process::exit(1);
     }
 }

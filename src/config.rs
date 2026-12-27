@@ -7,13 +7,18 @@ use std::process::Command;
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
-const TEMPLATE: &str = "# rcal configuration\n\
+fn template() -> String {
+    format!(
+        "# {} configuration\n\
 # [caldav]\n\
 # url = \"https://example.com/caldav/calendar/\"\n\
 # username = \"user\"\n\
 # password = \"secret\"\n\
 # password_cmd = \"pass show caldav\"\n\
-# verify_tls = true\n";
+# verify_tls = true\n",
+        crate::app::app_name()
+    )
+}
 
 #[derive(Debug, Clone, Deserialize)]
 struct RawConfig {
@@ -99,7 +104,7 @@ pub struct Config {
 
 pub fn default_config_path() -> Result<PathBuf> {
     let dir = dirs::config_dir().context("could not determine the user config directory")?;
-    Ok(dir.join("rcal").join("config.toml"))
+    Ok(dir.join(crate::app::app_name()).join("config.toml"))
 }
 
 fn ensure_private(path: &Path) -> Result<()> {
@@ -127,7 +132,7 @@ pub fn create_template(path: &Path) -> Result<()> {
     let mut file = options
         .open(path)
         .with_context(|| format!("could not create {}", path.display()))?;
-    file.write_all(TEMPLATE.as_bytes())?;
+    file.write_all(template().as_bytes())?;
     file.sync_all()?;
     ensure_private(path)?;
     Ok(())
@@ -181,7 +186,7 @@ mod tests {
 
     fn temp_path(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
-            "rcal-config-test-{}-{}-{}",
+            "calendar-config-test-{}-{}-{}",
             name,
             std::process::id(),
             TEST_ID.fetch_add(1, Ordering::Relaxed)
