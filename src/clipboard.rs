@@ -103,8 +103,13 @@ fn run_native(program: &str, args: &[&str], text: &str) -> Result<(), NativeErro
         let message = message.trim();
         if message.is_empty() {
             Err(NativeError::Failed(format!(
-                "{program}: процесс завершился с кодом {}",
-                output.status
+                "{}: {}",
+                program,
+                crate::i18n::trf(
+                    crate::i18n::current(),
+                    crate::i18n::Key::ErrClipboardProcess,
+                    &[&output.status.to_string()],
+                )
             )))
         } else {
             Err(NativeError::Failed(format!("{program}: {message}")))

@@ -86,7 +86,10 @@ impl Event {
     ) -> Result<Self> {
         let duration_secs = duration_between(start, end);
         if duration_secs < 0 {
-            bail!("appointment ends before it starts");
+            bail!(
+                "{}",
+                crate::i18n::tr(crate::i18n::current(), crate::i18n::Key::ErrEndBeforeStart)
+            );
         }
         Ok(Self::timed_with_duration(start, duration_secs, summary))
     }
@@ -186,24 +189,48 @@ impl Event {
 
     pub fn validate(&self) -> Result<()> {
         if self.summary.contains(['\n', '\r']) {
-            bail!("summary contains a line break");
+            bail!(
+                "{}",
+                crate::i18n::tr(
+                    crate::i18n::current(),
+                    crate::i18n::Key::ErrSummaryLineBreak
+                )
+            );
         }
         if self.is_all_day() {
             if self.start.time() != NaiveTime::MIN {
-                bail!("all-day event does not start at midnight");
+                bail!(
+                    "{}",
+                    crate::i18n::tr(crate::i18n::current(), crate::i18n::Key::ErrAllDayMidnight)
+                );
             }
         } else if self.duration_secs < 0 {
-            bail!("negative duration");
+            bail!(
+                "{}",
+                crate::i18n::tr(
+                    crate::i18n::current(),
+                    crate::i18n::Key::ErrNegativeDuration
+                )
+            );
         }
         if let Some(note) = &self.description
             && (note.is_empty() || note.chars().any(|c| c.is_whitespace() || c == '>'))
         {
-            bail!("invalid note reference");
+            bail!(
+                "{}",
+                crate::i18n::tr(crate::i18n::current(), crate::i18n::Key::ErrInvalidNoteRef)
+            );
         }
         if let Some(rule) = &self.recurrence
             && rule.interval == 0
         {
-            bail!("recurrence interval must be positive");
+            bail!(
+                "{}",
+                crate::i18n::tr(
+                    crate::i18n::current(),
+                    crate::i18n::Key::ErrRecurrenceInterval
+                )
+            );
         }
         Ok(())
     }

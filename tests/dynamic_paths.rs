@@ -28,13 +28,17 @@ fn copied_binary(root: &Path, name: &str) -> PathBuf {
 }
 
 fn run_binary(root: &Path, name: &str, args: &[&str]) -> std::process::Output {
+    run_binary_locale(root, name, args, "C")
+}
+
+fn run_binary_locale(root: &Path, name: &str, args: &[&str], locale: &str) -> std::process::Output {
     let binary = copied_binary(root, name);
     Command::new(binary)
         .args(args)
         .env("XDG_CONFIG_HOME", root.join("config"))
         .env("XDG_DATA_HOME", root.join("data"))
         .env("HOME", root.join("home"))
-        .env("LC_ALL", "C")
+        .env("LC_ALL", locale)
         .output()
         .unwrap()
 }
@@ -83,5 +87,52 @@ fn named_binaries_create_and_use_distinct_xdg_directories() {
             .exists()
     );
     assert!(!root.join("config").join("carcurse").join("apts").exists());
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn cli_usage_and_next_follow_the_locale() {
+    let root = temp_root("locale");
+    let binary = "carcurse";
+
+    let english = run_binary_locale(&root, binary, &["-h"], "C");
+    assert!(english.status.success());
+    let english = String::from_utf8_lossy(&english.stdout);
+    assert!(english.contains("Usage: carcurse [OPTIONS]"));
+    assert!(english.contains("print this help"));
+
+    let russian = run_binary_locale(&root, binary, &["-h"], "ru_RU.UTF-8");
+    assert!(russian.status.success());
+    let russian = String::from_utf8_lossy(&russian.stdout);
+    assert!(russian.contains("Использование: carcurse [ПАРАМЕТРЫ]"));
+    assert!(russian.contains("показать эту справку"));
+
+    let start = chrono::Local::now().naive_local() + chrono::Duration::minutes(5);
+    let ics = root.join("next.ics");
+    fs::write(
+        &ics,
+        format!(
+            "BEGIN:VCALENDAR\nVERSION:2.0\nBEGIN:VEVENT\nUID:locale-next\nDTSTART:{}\nDURATION:PT30M\nSUMMARY:Locale check\nEND:VEVENT\nEND:VCALENDAR\n",
+            start.format("%Y%m%dT%H%M%S")
+        ),
+    )
+    .unwrap();
+    let imported = run_binary(&root, binary, &["-i", ics.to_str().unwrap()]);
+    assert!(imported.status.success());
+
+    let next_en = run_binary_locale(&root, binary, &["-n"], "C");
+    assert!(next_en.status.success());
+    let next_en = String::from_utf8_lossy(&next_en.stdout);
+    assert!(next_en.starts_with("next appointment:\n   ["), "{next_en}");
+    assert!(next_en.contains("Locale check"));
+
+    let next_ru = run_binary_locale(&root, binary, &["-n"], "ru_RU.UTF-8");
+    assert!(next_ru.status.success());
+    let next_ru = String::from_utf8_lossy(&next_ru.stdout);
+    assert!(
+        next_ru.starts_with("Следующее мероприятие:\n   ["),
+        "{next_ru}"
+    );
+    assert!(next_ru.contains("Locale check"));
     let _ = fs::remove_dir_all(root);
 }

@@ -3,9 +3,18 @@ use std::path::PathBuf;
 use anyhow::{Result, bail};
 
 use crate::db::Db;
+use crate::i18n::{self, Key};
 use crate::ics;
 use crate::next;
 use crate::recurrence::occurrence_dates;
+
+fn t(key: Key) -> &'static str {
+    i18n::tr(i18n::current(), key)
+}
+
+fn tf(key: Key, args: &[&str]) -> String {
+    i18n::trf(i18n::current(), key, args)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExportSelect {
@@ -26,40 +35,62 @@ pub enum Command {
 }
 
 pub fn usage() -> String {
+    let locale = crate::i18n::current();
+    let usage = crate::i18n::trf(
+        locale,
+        crate::i18n::Key::UsageLine,
+        &[&crate::app::app_name()],
+    );
     format!(
-        "Usage: {} [OPTIONS]\n\
-  -i FILE        import events from an iCalendar file\n\
-  -x             export events to iCalendar (-o FILE required)\n\
-  --all          export all events (default for -x)\n\
-  --id ID        export all-day event with this apts id\n\
-  --date DATE    export events occurring on DATE (YYYY-MM-DD)\n\
-  -o FILE        output file for -x\n\
-  -n, --next     print the next appointment within 24 hours\n\
-  --sync         synchronize with CalDAV\n\
-  -h, --help     print this help\n\
-  -v, --version  print version\n",
-        crate::app::app_name()
+        "{usage}\n\
+  -i FILE        {import}\n\
+  -x             {export}\n\
+  --all          {all}\n\
+  --id ID        {id}\n\
+  --date DATE    {date}\n\
+  -o FILE        {output}\n\
+  -n, --next     {next}\n\
+  --sync         {sync}\n\
+  -h, --help     {help}\n\
+  -v, --version  {version}\n",
+        import = crate::i18n::tr(locale, crate::i18n::Key::UsageImport),
+        export = crate::i18n::tr(locale, crate::i18n::Key::UsageExport),
+        all = crate::i18n::tr(locale, crate::i18n::Key::UsageAll),
+        id = crate::i18n::tr(locale, crate::i18n::Key::UsageId),
+        date = crate::i18n::tr(locale, crate::i18n::Key::UsageDate),
+        output = crate::i18n::tr(locale, crate::i18n::Key::UsageOutput),
+        next = crate::i18n::tr(locale, crate::i18n::Key::UsageNext),
+        sync = crate::i18n::tr(locale, crate::i18n::Key::UsageSync),
+        help = crate::i18n::tr(locale, crate::i18n::Key::UsageHelp),
+        version = crate::i18n::tr(locale, crate::i18n::Key::UsageVersion),
     )
 }
 
 fn parse_date_arg(value: &str) -> Result<chrono::NaiveDate> {
+    let locale = crate::i18n::current();
+    let invalid = || {
+        anyhow::anyhow!(
+            "{}",
+            crate::i18n::trf(locale, crate::i18n::Key::CliInvalidDate, &[value])
+        )
+    };
     let mut parts = value.split('-');
     let y: i32 = parts
         .next()
         .and_then(|s| s.parse().ok())
-        .ok_or_else(|| anyhow::anyhow!("invalid date: {value}"))?;
+        .ok_or_else(invalid)?;
     let m: u32 = parts
         .next()
         .and_then(|s| s.parse().ok())
-        .ok_or_else(|| anyhow::anyhow!("invalid date: {value}"))?;
+        .ok_or_else(invalid)?;
     let d: u32 = parts
         .next()
         .and_then(|s| s.parse().ok())
-        .ok_or_else(|| anyhow::anyhow!("invalid date: {value}"))?;
+        .ok_or_else(invalid)?;
     if parts.next().is_some() {
-        bail!("invalid date: {value}");
+        return Err(invalid());
     }
-    chrono::NaiveDate::from_ymd_opt(y, m, d).ok_or_else(|| anyhow::anyhow!("invalid date: {value}"))
+    chrono::NaiveDate::from_ymd_opt(y, m, d).ok_or_else(invalid)
 }
 
 pub fn parse_args(args: &[String]) -> Result<Command> {
@@ -87,7 +118,7 @@ pub fn parse_args(args: &[String]) -> Result<Command> {
             "-i" | "--import" => {
                 i += 1;
                 let Some(v) = args.get(i) else {
-                    bail!("option {arg} requires a file");
+                    bail!("{}", tf(Key::CliOptionNeedsFile, &[arg]));
                 };
                 import = Some(PathBuf::from(v));
             }
@@ -96,7 +127,7 @@ pub fn parse_args(args: &[String]) -> Result<Command> {
             "-o" | "--output" => {
                 i += 1;
                 let Some(v) = args.get(i) else {
-                    bail!("option {arg} requires a file");
+                    bail!("{}", tf(Key::CliOptionNeedsFile, &[arg]));
                 };
                 out = Some(PathBuf::from(v));
             }
@@ -106,12 +137,12 @@ pub fn parse_args(args: &[String]) -> Result<Command> {
                     i += 1;
                     let id: i64 = args[i]
                         .parse()
-                        .map_err(|_| anyhow::anyhow!("invalid id: {}", args[i]))?;
+                        .map_err(|_| anyhow::anyhow!("{}", tf(Key::CliInvalidId, &[&args[i]])))?;
                     ids.push(id);
                     consumed = true;
                 }
                 if !consumed {
-                    bail!("option --id requires a value");
+                    bail!("{}", tf(Key::CliOptionNeedsValue, &["--id"]));
                 }
             }
             "--date" => {
@@ -122,17 +153,20 @@ pub fn parse_args(args: &[String]) -> Result<Command> {
                     consumed = true;
                 }
                 if !consumed {
-                    bail!("option --date requires a value");
+                    bail!("{}", tf(Key::CliOptionNeedsValue, &["--date"]));
                 }
             }
             _ if arg.starts_with("--id=") => {
                 let v = &arg[5..];
-                ids.push(v.parse().map_err(|_| anyhow::anyhow!("invalid id: {v}"))?);
+                ids.push(
+                    v.parse()
+                        .map_err(|_| anyhow::anyhow!("{}", tf(Key::CliInvalidId, &[v])))?,
+                );
             }
             _ if arg.starts_with("--date=") => {
                 dates.push(parse_date_arg(&arg[7..])?);
             }
-            _ => bail!("unknown option: {arg}\n{}", usage()),
+            _ => bail!("{}", tf(Key::CliUnknownOption, &[arg, &usage()])),
         }
         i += 1;
     }
@@ -147,7 +181,7 @@ pub fn parse_args(args: &[String]) -> Result<Command> {
         .filter(|v| *v)
         .count();
     if modes > 1 {
-        bail!("options -i, -x, -n and --sync are mutually exclusive");
+        bail!("{}", t(Key::CliModesExclusive));
     }
     if let Some(file) = import {
         return Ok(Command::Import { file });
@@ -155,7 +189,7 @@ pub fn parse_args(args: &[String]) -> Result<Command> {
     if export {
         let selectors = (all as usize) + (!ids.is_empty() as usize) + (!dates.is_empty() as usize);
         if selectors > 1 {
-            bail!("--all, --id and --date are mutually exclusive");
+            bail!("{}", t(Key::CliSelectorsExclusive));
         }
         let select = if !ids.is_empty() {
             ExportSelect::Ids(ids)
@@ -164,11 +198,11 @@ pub fn parse_args(args: &[String]) -> Result<Command> {
         } else {
             ExportSelect::All
         };
-        let out = out.ok_or_else(|| anyhow::anyhow!("export requires -o FILE"))?;
+        let out = out.ok_or_else(|| anyhow::anyhow!("{}", t(Key::CliExportNeedsOutput)))?;
         return Ok(Command::Export { select, out });
     }
     if out.is_some() {
-        bail!("-o requires -x");
+        bail!("{}", t(Key::CliOutputNeedsExport));
     }
     if next_flag {
         return Ok(Command::Next);
@@ -220,8 +254,15 @@ pub fn run_command(command: Command) -> Result<()> {
             Ok(())
         }
         Command::Import { file } => {
-            let text = std::fs::read_to_string(&file)
-                .map_err(|err| anyhow::anyhow!("could not read {}: {err}", file.display()))?;
+            let text = std::fs::read_to_string(&file).map_err(|err| {
+                anyhow::anyhow!(
+                    "{}",
+                    tf(
+                        Key::CliReadFile,
+                        &[&file.display().to_string(), &err.to_string()]
+                    )
+                )
+            })?;
             let mut db = Db::open_default()?;
             let summary = ics::import_into_db(&mut db, &text)?;
             print!("{}", crate::ui::sanitize_terminal(&summary.report()));
@@ -237,7 +278,11 @@ pub fn run_command(command: Command) -> Result<()> {
             let now = chrono::Local::now().naive_local();
             print!(
                 "{}",
-                next::format_next(now, next::next_appointment(&db, now))
+                next::format_next_locale(
+                    now,
+                    next::next_appointment(&db, now),
+                    crate::i18n::current()
+                )
             );
             Ok(())
         }

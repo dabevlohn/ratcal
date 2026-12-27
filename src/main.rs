@@ -18,6 +18,7 @@ mod cli;
 mod clipboard;
 mod config;
 mod db;
+mod i18n;
 mod ics;
 mod input;
 mod meta;
@@ -138,20 +139,32 @@ fn run() -> Result<()> {
 
     loop {
         if let Some(text) = app.take_clipboard_copy() {
-            let result = cb::copy_text(&text)
-                .map(|_| ())
-                .map_err(|err| format!("не удалось скопировать: {err}"));
+            let result = cb::copy_text(&text).map(|_| ()).map_err(|err| {
+                i18n::trf(
+                    i18n::current(),
+                    i18n::Key::NoteCopyFailed,
+                    &[&err.to_string()],
+                )
+            });
             app.finish_clipboard_copy(result);
         }
         if app.take_sync_request() {
             let sync_result = match session.suspend() {
                 Ok(()) => cd::sync_default_logged(&mut app.db, cd::SyncLog::stderr())
                     .map_err(|err| format!("{err:#}")),
-                Err(err) => Err(format!("не удалось приостановить интерфейс: {err}")),
+                Err(err) => Err(i18n::trf(
+                    i18n::current(),
+                    i18n::Key::ErrSuspendUi,
+                    &[&err.to_string()],
+                )),
             };
             let result = match session.resume() {
                 Ok(()) => sync_result,
-                Err(err) => Err(format!("не удалось вернуть терминал: {err}")),
+                Err(err) => Err(i18n::trf(
+                    i18n::current(),
+                    i18n::Key::ErrResumeUi,
+                    &[&err.to_string()],
+                )),
             };
             app.finish_sync(result);
             continue;
@@ -159,11 +172,19 @@ fn run() -> Result<()> {
         if let Some(pending) = app.take_note_edit() {
             let editor_result = match session.suspend() {
                 Ok(()) => nt::run_editor(&pending.edit_path),
-                Err(err) => Err(format!("не удалось приостановить интерфейс: {err}")),
+                Err(err) => Err(i18n::trf(
+                    i18n::current(),
+                    i18n::Key::ErrSuspendUi,
+                    &[&err.to_string()],
+                )),
             };
             let result = match session.resume() {
                 Ok(()) => editor_result,
-                Err(err) => Err(format!("не удалось вернуть терминал: {err}")),
+                Err(err) => Err(i18n::trf(
+                    i18n::current(),
+                    i18n::Key::ErrResumeUi,
+                    &[&err.to_string()],
+                )),
             };
             app.finish_note_edit(pending, result);
             continue;

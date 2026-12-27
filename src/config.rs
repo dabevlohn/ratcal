@@ -7,6 +7,16 @@ use std::process::Command;
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
+use crate::i18n::{self, Key};
+
+fn t(key: Key) -> &'static str {
+    i18n::tr(i18n::current(), key)
+}
+
+fn tf(key: Key, args: &[&str]) -> String {
+    i18n::trf(i18n::current(), key, args)
+}
+
 fn template() -> String {
     format!(
         "# {} configuration\n\
@@ -78,15 +88,16 @@ impl CaldavConfig {
                 .arg("-c")
                 .arg(cmd)
                 .output()
-                .with_context(|| "could not run password_cmd")?;
+                .with_context(|| t(Key::ConfigPasswordCmdRun))?;
             if !output.status.success() {
-                bail!("password_cmd failed with status {}", output.status);
+                let status = output.status.to_string();
+                bail!("{}", tf(Key::ConfigPasswordCmdFailed, &[&status]));
             }
             let text =
-                String::from_utf8(output.stdout).context("password_cmd output is not UTF-8")?;
+                String::from_utf8(output.stdout).with_context(|| t(Key::ConfigPasswordCmdUtf8))?;
             let first = text.lines().next().unwrap_or("").trim_end_matches('\r');
             if first.is_empty() {
-                bail!("password_cmd returned an empty password");
+                bail!("{}", t(Key::ConfigPasswordCmdEmpty));
             }
             return Ok(first.to_string());
         }
@@ -133,7 +144,7 @@ fn ensure_private(path: &Path) -> Result<()> {
     {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(path, fs::Permissions::from_mode(0o600))
-            .with_context(|| format!("could not set permissions on {}", path.display()))?;
+            .with_context(|| tf(Key::ConfigPermissions, &[&path.display().to_string()]))?;
     }
     Ok(())
 }
@@ -141,7 +152,7 @@ fn ensure_private(path: &Path) -> Result<()> {
 pub fn create_template(path: &Path) -> Result<()> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         fs::create_dir_all(parent)
-            .with_context(|| format!("could not create config directory {}", parent.display()))?;
+            .with_context(|| tf(Key::ConfigCreateDir, &[&parent.display().to_string()]))?;
     }
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
@@ -152,7 +163,7 @@ pub fn create_template(path: &Path) -> Result<()> {
     }
     let mut file = options
         .open(path)
-        .with_context(|| format!("could not create {}", path.display()))?;
+        .with_context(|| tf(Key::ConfigCreate, &[&path.display().to_string()]))?;
     file.write_all(template().as_bytes())?;
     file.sync_all()?;
     ensure_private(path)?;
@@ -164,23 +175,20 @@ pub fn load_from(path: &Path) -> Result<Config> {
         Ok(text) => text,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             create_template(path)?;
-            bail!(
-                "configuration file created at {}; fill in [caldav] settings",
-                path.display()
-            );
+            bail!("{}", tf(Key::ConfigCreated, &[&path.display().to_string()]));
         }
         Err(err) => {
-            return Err(err).with_context(|| format!("could not read {}", path.display()));
+            return Err(err).with_context(|| tf(Key::ConfigRead, &[&path.display().to_string()]));
         }
     };
     ensure_private(path)?;
-    let raw: RawConfig =
-        toml::from_str(&text).with_context(|| format!("could not parse {}", path.display()))?;
+    let raw: RawConfig = toml::from_str(&text)
+        .with_context(|| tf(Key::ConfigParse, &[&path.display().to_string()]))?;
     let caldav = raw
         .caldav
         .map(|c| {
             if c.url.trim().is_empty() {
-                bail!("[caldav] url must not be empty");
+                bail!("{}", t(Key::ConfigUrlEmpty));
             }
             Ok(CaldavConfig {
                 url: c.url,
@@ -230,7 +238,11 @@ mod tests {
     fn missing_config_creates_commented_template_with_0600() {
         let path = temp_path("template");
         let err = load_from(&path).unwrap_err();
-        assert!(err.to_string().contains("configuration file created"));
+        let prefix = i18n::tr(i18n::current(), Key::ConfigCreated)
+            .split("{}")
+            .next()
+            .unwrap();
+        assert!(err.to_string().contains(prefix));
         let text = fs::read_to_string(&path).unwrap();
         assert!(text.contains("# [caldav]"));
         assert!(text.contains("# verify_tls = true"));

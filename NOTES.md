@@ -28,3 +28,4 @@
 - M7 perf: `ensure_uids` uses a UID `HashSet` (no O(n²) rescans); `meta::load` indexes fingerprints by `HashMap`; sync state uses indexed `StateStore` for O(1) upsert/lookup; no-op `ensure_uids` avoids cloning. UI `build_rows`/`commit` remain the main residual costs at 10k events (see `PROFILING.md`).
 - P1: display name comes from argv[0] file stem (`app::app_name`); protocol/path identifiers use its ASCII-safe form (`app::app_id`), and a test forbids the legacy name literal in `src/`.
 - P2: config and data roots are `dirs::{config,data}_dir()/app_name()`; operational commands create the `0600` template on first use, and the CalDAV state stays beside `apts`.
+- P3: locale is the first non-empty of `LC_ALL`/`LC_MESSAGES`/`LANG` reduced to `ru` (else `en`); `App` carries the locale, tables live in `src/i18n.rs`, and `-n` keeps the calcurse line format with a translated heading.

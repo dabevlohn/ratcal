@@ -876,7 +876,9 @@ pub fn sync_default(db: &mut Db) -> Result<SyncReport> {
 pub fn sync_default_logged(db: &mut Db, log: SyncLog) -> Result<SyncReport> {
     log.emit(format_args!("loading configuration"));
     let cfg = crate::config::load_default()?;
-    let caldav = cfg.caldav.context("config file has no [caldav] section")?;
+    let caldav = cfg.caldav.with_context(|| {
+        crate::i18n::tr(crate::i18n::current(), crate::i18n::Key::ConfigNoCaldav)
+    })?;
     log.emit(format_args!("CalDAV URL: {}", redact_url(&caldav.url)));
     if !caldav.verify_tls {
         log.emit(format_args!(
@@ -2289,6 +2291,7 @@ mod tests {
         let (apts, _state) = temp_dir("tui-sync-key");
         let db = Db::open(&apts).unwrap();
         let mut app = App::new_on(db, day());
+        app.locale = crate::i18n::Locale::Ru;
         app.set_screen(80, 24);
         let keystroke = crossterm::event::KeyEvent::new(
             crossterm::event::KeyCode::Char('s'),

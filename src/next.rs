@@ -40,6 +40,14 @@ fn consider(best: &mut Option<(NaiveDateTime, String)>, time: NaiveDateTime, sum
 }
 
 pub fn format_next(now: NaiveDateTime, found: Option<(NaiveDateTime, String)>) -> String {
+    format_next_locale(now, found, crate::i18n::Locale::En)
+}
+
+pub fn format_next_locale(
+    now: NaiveDateTime,
+    found: Option<(NaiveDateTime, String)>,
+    locale: crate::i18n::Locale,
+) -> String {
     let Some((when, summary)) = found else {
         return String::new();
     };
@@ -48,7 +56,10 @@ pub fn format_next(now: NaiveDateTime, found: Option<(NaiveDateTime, String)>) -
     let hours = minutes / 60;
     let mins = minutes % 60;
     let summary = crate::ui::sanitize_line(&summary);
-    format!("next appointment:\n   [{hours:02}:{mins:02}] {summary}\n")
+    format!(
+        "{}   [{hours:02}:{mins:02}] {summary}\n",
+        crate::i18n::tr(locale, crate::i18n::Key::NextAppointment)
+    )
 }
 
 #[allow(dead_code)]

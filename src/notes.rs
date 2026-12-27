@@ -6,7 +6,12 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::i18n::{self, Key};
 use crate::model::{Event, ItemKind};
+
+fn t(key: Key) -> &'static str {
+    i18n::tr(i18n::current(), key)
+}
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -86,7 +91,7 @@ fn create_private_temp(dir: &Path, label: &str, contents: &[u8]) -> io::Result<P
     }
     Err(io::Error::new(
         io::ErrorKind::AlreadyExists,
-        "could not create temporary note file",
+        t(Key::ErrTempNoteFile),
     ))
 }
 
@@ -99,7 +104,7 @@ pub fn prepare_note_edit(
     if !safe_token(token) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "invalid note file name",
+            t(Key::ErrNoteFileName),
         ));
     }
     let contents = match existing_token.filter(|t| safe_token(t)) {
@@ -130,7 +135,7 @@ pub fn save_note(notes_dir: &Path, token: &str, contents: &[u8]) -> io::Result<P
     if !safe_token(token) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "invalid note file name",
+            t(Key::ErrNoteFileName),
         ));
     }
     fs::create_dir_all(notes_dir)?;
@@ -162,9 +167,13 @@ pub fn run_editor(path: &Path) -> Result<(), String> {
         .arg(format!("{}-editor", crate::app::app_id()))
         .arg(path)
         .status()
-        .map_err(|err| format!("не удалось запустить редактор: {err}"))?;
+        .map_err(|err| i18n::trf(i18n::current(), Key::ErrEditorStart, &[&err.to_string()]))?;
     if !status.success() {
-        return Err(format!("редактор завершился с ошибкой: {status}"));
+        return Err(i18n::trf(
+            i18n::current(),
+            Key::ErrEditorExit,
+            &[&status.to_string()],
+        ));
     }
     Ok(())
 }

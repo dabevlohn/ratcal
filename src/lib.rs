@@ -5,6 +5,7 @@ pub mod cli;
 pub mod clipboard;
 pub mod config;
 pub mod db;
+pub mod i18n;
 pub mod ics;
 pub mod input;
 pub mod meta;

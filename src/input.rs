@@ -1,6 +1,7 @@
 use anyhow::{Result, anyhow, bail};
 use chrono::{Duration, NaiveDate, NaiveDateTime, NaiveTime};
 
+use crate::i18n::{self, Key};
 use crate::model::add_seconds;
 
 pub fn parse_clock(input: &str) -> Option<NaiveTime> {
@@ -91,10 +92,10 @@ pub fn parse_start(input: &str, base_date: NaiveDate) -> Result<NaiveDateTime> {
         return Ok(base_date.and_time(time));
     }
     let Some((date, time, _)) = parse_date_time_parts(s) else {
-        bail!("Invalid start time.");
+        bail!("{}", i18n::tr(i18n::current(), Key::ErrInvalidStart));
     };
     let Some(time) = time else {
-        bail!("Invalid start time.");
+        bail!("{}", i18n::tr(i18n::current(), Key::ErrInvalidStart));
     };
     Ok(date.and_time(time))
 }
@@ -104,13 +105,13 @@ pub fn parse_start(input: &str, base_date: NaiveDate) -> Result<NaiveDateTime> {
 pub fn parse_start_edit(input: &str, base: NaiveDateTime) -> Result<NaiveDateTime> {
     let s = input.trim();
     if s.is_empty() {
-        bail!("Invalid date or time.");
+        bail!("{}", i18n::tr(i18n::current(), Key::ErrInvalidDateTime));
     }
     if let Some(time) = parse_clock(s) {
         return Ok(base.date().and_time(time));
     }
     let Some((date, time, _)) = parse_date_time_parts(s) else {
-        bail!("Invalid date or time.");
+        bail!("{}", i18n::tr(i18n::current(), Key::ErrInvalidDateTime));
     };
     Ok(date.and_time(time.unwrap_or(base.time())))
 }
@@ -121,7 +122,8 @@ pub fn parse_end(input: &str, start: NaiveDateTime) -> Result<NaiveDateTime> {
         return Ok(start);
     }
     if let Some(rest) = s.strip_prefix('+') {
-        let secs = parse_duration(rest).ok_or_else(|| anyhow!("Invalid time or duration."))?;
+        let secs = parse_duration(rest)
+            .ok_or_else(|| anyhow!("{}", i18n::tr(i18n::current(), Key::ErrInvalidTimeDuration)))?;
         return Ok(add_seconds(start, secs));
     }
     if let Some(time) = parse_clock(s) {
@@ -130,23 +132,23 @@ pub fn parse_end(input: &str, start: NaiveDateTime) -> Result<NaiveDateTime> {
             let next = start
                 .date()
                 .succ_opt()
-                .ok_or_else(|| anyhow!("Invalid date."))?;
+                .ok_or_else(|| anyhow!("{}", i18n::tr(i18n::current(), Key::ErrInvalidDate)))?;
             end = next.and_time(time);
         }
         return Ok(end);
     }
     let Some((date, time, date_only)) = parse_date_time_parts(s) else {
-        bail!("Invalid time or duration.");
+        bail!("{}", i18n::tr(i18n::current(), Key::ErrInvalidTimeDuration));
     };
     let end = if let Some(time) = time {
         date.and_time(time)
     } else if date_only {
         date.and_time(start.time())
     } else {
-        bail!("Invalid date.");
+        bail!("{}", i18n::tr(i18n::current(), Key::ErrInvalidDate));
     };
     if end < start {
-        bail!("Invalid date: end time must come after start time.");
+        bail!("{}", i18n::tr(i18n::current(), Key::ErrInvalidEndDate));
     }
     Ok(end)
 }
@@ -203,7 +205,7 @@ pub fn parse_duration(input: &str) -> Option<i64> {
 pub fn add_days_checked(date: NaiveDate, seconds: i64) -> Result<NaiveDateTime> {
     let midnight = date
         .and_hms_opt(0, 0, 0)
-        .ok_or_else(|| anyhow!("Invalid date."))?;
+        .ok_or_else(|| anyhow!("{}", i18n::tr(i18n::current(), Key::ErrInvalidDate)))?;
     Ok(add_seconds(midnight, seconds))
 }
 

@@ -11,6 +11,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::app::{App, Focus, Mode, OccKey};
 use crate::db::{Db, Occurrence};
+use crate::i18n::{self, Key, Locale};
 
 pub const MIN_WIDTH: u16 = 50;
 pub const MIN_HEIGHT: u16 = 12;
@@ -20,22 +21,6 @@ const MIN_NOTE_WIDTH: u16 = 22;
 const MAX_NOTE_WIDTH: u16 = 40;
 const CALENDAR_HEIGHT: u16 = 10;
 const WINDOW_DAYS: i64 = 370;
-
-const WEEKDAYS: [&str; 7] = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
-const MONTHS: [&str; 12] = [
-    "Январь",
-    "Февраль",
-    "Март",
-    "Апрель",
-    "Май",
-    "Июнь",
-    "Июль",
-    "Август",
-    "Сентябрь",
-    "Октябрь",
-    "Ноябрь",
-    "Декабрь",
-];
 
 const WEEK_NUMBER_COLOR: Color = Color::Rgb(96, 96, 96);
 const PALE_GREEN: Color = Color::Rgb(160, 210, 160);
@@ -545,8 +530,8 @@ fn format_date_short(date: NaiveDate) -> String {
     format!("{:02}.{:02}", date.day(), date.month())
 }
 
-fn weekday_short(date: NaiveDate) -> &'static str {
-    WEEKDAYS[date.weekday().num_days_from_monday() as usize]
+fn weekday_short(locale: Locale, date: NaiveDate) -> &'static str {
+    i18n::weekday_short(locale, date.weekday().num_days_from_monday() as usize)
 }
 
 fn hhmm(dt: chrono::NaiveDateTime) -> String {
@@ -604,8 +589,16 @@ pub fn build_rows(
     selected_day: NaiveDate,
     selected_occ: Option<OccKey>,
     width: u16,
+    locale: Locale,
 ) -> Vec<DisplayRow> {
-    build_rows_marked(db, selected_day, selected_occ, width, &HashSet::new())
+    build_rows_marked(
+        db,
+        selected_day,
+        selected_occ,
+        width,
+        &HashSet::new(),
+        locale,
+    )
 }
 
 pub fn build_rows_marked(
@@ -614,6 +607,7 @@ pub fn build_rows_marked(
     selected_occ: Option<OccKey>,
     width: u16,
     marked: &HashSet<OccKey>,
+    locale: Locale,
 ) -> Vec<DisplayRow> {
     let from = selected_day - Duration::days(WINDOW_DAYS);
     let to = selected_day + Duration::days(WINDOW_DAYS);
@@ -674,7 +668,7 @@ pub fn build_rows_marked(
     let group_count = groups.len();
     for (group_idx, (day, entries)) in groups.into_iter().enumerate() {
         let is_selected_day = day == selected_day;
-        let header = format!("{}, {}", format_date_ru(day), weekday_short(day));
+        let header = format!("{}, {}", format_date_ru(day), weekday_short(locale, day));
         if is_selected_day {
             rows.push(make_row(
                 border_line(width, true),
@@ -692,7 +686,7 @@ pub fn build_rows_marked(
             ));
             if entries.is_empty() {
                 rows.push(make_row(
-                    boxed_line("Нет событий", width),
+                    boxed_line(i18n::tr(locale, Key::EmptyEvents), width),
                     day,
                     None,
                     false,
@@ -813,7 +807,7 @@ fn render_calendar(frame: &mut Frame, app: &App, layout: UiLayout) {
 
     let title = format!(
         "{} {}",
-        MONTHS[app.selected_day.month0() as usize],
+        i18n::month_name(app.locale, app.selected_day.month0() as usize),
         app.selected_day.year()
     );
     let mut title_style = base.add_modifier(Modifier::BOLD);
@@ -830,7 +824,8 @@ fn render_calendar(frame: &mut Frame, app: &App, layout: UiLayout) {
         },
     );
 
-    for (weekday, weekday_name) in WEEKDAYS.iter().enumerate() {
+    for weekday in 0..7 {
+        let weekday_name = i18n::weekday_short(app.locale, weekday);
         let y = area.y + row_y(weekday);
         if y >= area.y + area.height {
             continue;
@@ -911,7 +906,10 @@ fn render_events(frame: &mut Frame, app: &App, layout: UiLayout) {
             style = style.add_modifier(Modifier::UNDERLINED);
         }
         frame.render_widget(
-            Paragraph::new(Line::from(Span::styled(" События", style))),
+            Paragraph::new(Line::from(Span::styled(
+                i18n::tr(app.locale, Key::EventsHeader),
+                style,
+            ))),
             layout.right_header,
         );
     }
@@ -924,6 +922,7 @@ fn render_events(frame: &mut Frame, app: &App, layout: UiLayout) {
         app.selected_occ,
         layout.list.width,
         &app.marked,
+        app.locale,
     );
     let lines: Vec<Line> = rows
         .iter()
@@ -967,15 +966,9 @@ fn render_bottom(frame: &mut Frame, app: &App, area: Rect) {
             if let Some(message) = &app.message {
                 tail_fit(message, width)
             } else if app.focus == Focus::Calendar {
-                tail_fit(
-                    "q Выход Tab События a Добавить ^G Сегодня hjkl Ход s Синх.",
-                    width,
-                )
+                tail_fit(i18n::tr(app.locale, Key::HintCalendar), width)
             } else {
-                tail_fit(
-                    "q Выход Tab Кал. a Доб. e Изм. d Удал. n Зам. v Вид Space Метка i Имп. x Эксп. s Синх. ↑↓",
-                    width,
-                )
+                tail_fit(i18n::tr(app.locale, Key::HintEvents), width)
             }
         }
         Mode::Prompt(prompt) => {
@@ -998,7 +991,7 @@ fn render_bottom(frame: &mut Frame, app: &App, area: Rect) {
             let full = format!("{} [{}]", choice.message, keys.join("/"));
             tail_fit(&full, width)
         }
-        Mode::View(_) => tail_fit("Esc/q Закрыть", width),
+        Mode::View(_) => tail_fit(i18n::tr(app.locale, Key::CloseHint), width),
     };
     frame.render_widget(Paragraph::new(Line::from(Span::styled(line, base))), area);
 }
@@ -1068,7 +1061,7 @@ fn render_note_panel(frame: &mut Frame, app: &App, layout: UiLayout) {
         .selected_occ
         .and_then(|key| app.db.event(key.event_index))
         .map(|event| event.summary.as_str())
-        .unwrap_or("Заметка");
+        .unwrap_or_else(|| i18n::tr(app.locale, Key::NoteTitle));
     frame.render_widget(Clear, area);
     render_note_box(
         frame,
@@ -1101,9 +1094,10 @@ pub fn render(frame: &mut Frame, app: &App) {
     let area = frame.area();
     let base = base_style();
     if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
-        let msg = format!(
-            "Терминал слишком мал: нужно минимум {}x{}. Esc/q — выход.",
-            MIN_WIDTH, MIN_HEIGHT
+        let msg = i18n::trf(
+            app.locale,
+            Key::TerminalTooSmall,
+            &[&MIN_WIDTH.to_string(), &MIN_HEIGHT.to_string()],
         );
         let line = fit_left(&msg, area.width as usize);
         frame.render_widget(
@@ -1155,7 +1149,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("apts");
-        let app = App::new_on(Db::open(&path).unwrap(), date(2026, 12, 24));
+        let mut app = App::new_on(Db::open(&path).unwrap(), date(2026, 12, 24));
+        app.locale = Locale::Ru;
         (app, path)
     }
 
@@ -1183,7 +1178,7 @@ mod tests {
         let buffer = render_to_buffer(&app, 80, 24);
         let text = buffer_text(&buffer);
         assert!(text.contains("Декабрь 2026"));
-        for label in WEEKDAYS {
+        for label in i18n::tables(Locale::Ru).weekdays {
             assert!(text.contains(label), "missing {label}");
         }
         assert!(text.contains('╭'));
@@ -1192,6 +1187,42 @@ mod tests {
         assert!(text.contains("24.12.2026, Чт"));
         assert!(text.contains('─'));
         assert!(text.contains("49") || text.contains("53"));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn renders_english_calendar_hints_and_note_title() {
+        let (mut app, path) = test_app("english");
+        app.locale = Locale::En;
+        app.set_screen(80, 24);
+        let text = buffer_text(&render_to_buffer(&app, 80, 24));
+        assert!(text.contains("December 2026"));
+        for label in i18n::tables(Locale::En).weekdays {
+            assert!(text.contains(label), "missing {label}");
+        }
+        assert!(text.contains("No events"));
+        assert!(text.contains("24.12.2026, Thu"));
+        assert!(text.contains("Events"));
+        assert!(text.contains("q Quit"));
+        assert!(text.contains("Note"));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn renders_russian_and_english_with_same_event_data() {
+        let (mut app, path) = test_app("locales");
+        app.db.add_all_day(date(2026, 12, 24), "Event").unwrap();
+        app.locale = Locale::Ru;
+        app.set_screen(80, 24);
+        let ru = buffer_text(&render_to_buffer(&app, 80, 24));
+        assert!(ru.contains("Декабрь 2026"));
+        assert!(ru.contains("События"));
+        assert!(ru.contains("Выход"));
+        app.locale = Locale::En;
+        let en = buffer_text(&render_to_buffer(&app, 80, 24));
+        assert!(en.contains("December 2026"));
+        assert!(en.contains("Events"));
+        assert!(en.contains("Quit"));
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
@@ -1206,7 +1237,7 @@ mod tests {
             crossterm::event::KeyCode::Down,
             crossterm::event::KeyModifiers::NONE,
         ));
-        let rows = build_rows(&app.db, app.selected_day, app.selected_occ, 40);
+        let rows = build_rows(&app.db, app.selected_day, app.selected_occ, 40, app.locale);
         let selected_rows: Vec<&DisplayRow> = rows
             .iter()
             .filter(|r| r.day == date(2026, 12, 25) && r.kind != RowKind::Blank)

@@ -9,6 +9,7 @@ use crossterm::event::{
 use ratatui::layout::Rect;
 
 use crate::db::Db;
+use crate::i18n::{self, Key, Locale};
 use crate::input::{days_shift, parse_end, parse_start, parse_start_edit, shift_month, shift_year};
 use crate::model::{Event, duration_between};
 use crate::notes::{self, PendingNote};
@@ -177,6 +178,7 @@ pub struct App {
     pending_note: Option<PendingNote>,
     pending_clipboard: Option<String>,
     sync_requested: bool,
+    pub locale: Locale,
 }
 
 impl App {
@@ -206,6 +208,7 @@ impl App {
             pending_note: None,
             pending_clipboard: None,
             sync_requested: false,
+            locale: i18n::current(),
         };
         app.sync_selection(false);
         app.ensure_visible();
@@ -230,6 +233,7 @@ impl App {
             self.selected_occ,
             lay.list.width,
             &self.marked,
+            self.locale,
         );
         (rows, lay.list.height as usize)
     }
@@ -409,7 +413,7 @@ impl App {
             KeyCode::Char('i') | KeyCode::Char('I') if !ctrl => {
                 self.start_prompt(
                     PromptKind::ImportPath,
-                    "Импорт из ICS (путь к файлу):",
+                    i18n::tr(self.locale, Key::PromptImportPath),
                     String::new(),
                 );
                 return;
@@ -530,11 +534,11 @@ impl App {
 
     fn begin_export(&mut self) {
         if self.db.events().is_empty() {
-            self.message = Some("Нет событий для экспорта".into());
+            self.message = Some(i18n::tr(self.locale, Key::NoEventsToExport).into());
             return;
         }
         self.mode = Mode::Choice(ChoiceState {
-            message: "Экспорт в ICS: (1) одно, (m) отмеченные, (a) все?".into(),
+            message: i18n::tr(self.locale, Key::ChoiceExport).into(),
             options: vec![
                 ('1', ChoiceAction::ExportOne),
                 ('m', ChoiceAction::ExportMarked),
@@ -551,19 +555,18 @@ impl App {
         match result {
             Ok(report) => {
                 self.refresh_after_mutation(None);
-                self.message = Some(format!("Синхронизация: {}", report.line()));
+                self.message = Some(i18n::trf(self.locale, Key::SyncOk, &[&report.line()]));
             }
             Err(err) => {
                 self.refresh_after_mutation(None);
-                self.message = Some(format!("Синхронизация не удалась: {err}"));
+                self.message = Some(i18n::trf(self.locale, Key::SyncFailed, &[&err]));
             }
         }
     }
 
     fn begin_add(&mut self) {
         self.mode = Mode::Prompt(PromptState {
-            message: "Enter start time ([hh:mm] or [hhmm]), leave blank for an all-day event:"
-                .into(),
+            message: i18n::tr(self.locale, Key::PromptAddStart).into(),
             input: String::new(),
             cursor: 0,
             error: None,
@@ -583,13 +586,13 @@ impl App {
                 PromptKind::EditSummary {
                     index: key.event_index,
                 },
-                "Enter the new item description:",
+                i18n::tr(self.locale, Key::PromptEditSummary),
                 event.summary,
             );
         } else {
             let idx = key.event_index;
             self.mode = Mode::Choice(ChoiceState {
-                message: "Edit: (1) Start time, (2) End time, (3) Description, (4) Move?".into(),
+                message: i18n::tr(self.locale, Key::ChoiceEdit).into(),
                 options: vec![
                     ('1', ChoiceAction::EditStart(idx)),
                     ('2', ChoiceAction::EditEnd(idx)),
@@ -609,9 +612,7 @@ impl App {
         };
         if event.recurrence.is_some() {
             self.mode = Mode::Choice(ChoiceState {
-                message:
-                    "This item is recurrent. Delete (s)elected occurrence or (a)ll occurrences?"
-                        .into(),
+                message: i18n::tr(self.locale, Key::ChoiceDeleteRecurring).into(),
                 options: vec![
                     (
                         's',
@@ -625,8 +626,7 @@ impl App {
             });
         } else {
             self.mode = Mode::Choice(ChoiceState {
-                message: "Confirm deletion. Delete (s)elected occurrence? Press (s) to confirm."
-                    .into(),
+                message: i18n::tr(self.locale, Key::ChoiceDeleteConfirm).into(),
                 options: vec![('s', ChoiceAction::DeleteAll(key.event_index))],
             });
         }
@@ -674,7 +674,13 @@ impl App {
             key.event_index,
         ) {
             Ok(pending) => self.pending_note = Some(pending),
-            Err(err) => self.message = Some(format!("не удалось открыть заметку: {err}")),
+            Err(err) => {
+                self.message = Some(i18n::trf(
+                    self.locale,
+                    Key::NoteOpenFailed,
+                    &[&err.to_string()],
+                ))
+            }
         }
     }
 
@@ -690,12 +696,20 @@ impl App {
         let contents = match std::fs::read(&pending.edit_path) {
             Ok(contents) => contents,
             Err(err) => {
-                self.message = Some(format!("не удалось прочитать заметку: {err}"));
+                self.message = Some(i18n::trf(
+                    self.locale,
+                    Key::NoteReadFailed,
+                    &[&err.to_string()],
+                ));
                 return;
             }
         };
         if let Err(err) = notes::save_note(&pending.notes_dir, &pending.token, &contents) {
-            self.message = Some(format!("не удалось сохранить заметку: {err}"));
+            self.message = Some(i18n::trf(
+                self.locale,
+                Key::NoteSaveFailed,
+                &[&err.to_string()],
+            ));
             return;
         }
         let Some(mut event) = self.db.event(pending.event_index).cloned() else {
@@ -727,7 +741,7 @@ impl App {
 
     pub fn finish_clipboard_copy(&mut self, result: Result<(), String>) {
         self.message = Some(match result {
-            Ok(()) => "Заметка скопирована в буфер обмена".into(),
+            Ok(()) => i18n::tr(self.locale, Key::NoteCopied).into(),
             Err(err) => err,
         });
     }
@@ -853,14 +867,14 @@ impl App {
                             end,
                             all_day: true,
                         },
-                        "Enter description:",
+                        i18n::tr(self.locale, Key::PromptEnterDescription),
                         String::new(),
                     );
                 } else {
                     match parse_start(&input, self.selected_day) {
                         Ok(start) => self.start_prompt(
                             PromptKind::AddEnd { start },
-                            "Enter end time as date (and/or time) or duration ('?' for input formats):",
+                            i18n::tr(self.locale, Key::PromptAddEnd),
                             String::new(),
                         ),
                         Err(err) => self.fail_prompt(prompt, err.to_string()),
@@ -872,10 +886,7 @@ impl App {
                     let mut next = prompt;
                     next.input.clear();
                     next.cursor = 0;
-                    next.error = Some(
-                        "Time: hh:mm (hh: or :mm) or hhmm. Duration: +mm, +hh:mm, +??d??h??m."
-                            .into(),
-                    );
+                    next.error = Some(i18n::tr(self.locale, Key::PromptAddEndHelp).into());
                     self.mode = Mode::Prompt(next);
                     return;
                 }
@@ -886,7 +897,7 @@ impl App {
                             end,
                             all_day: false,
                         },
-                        "Enter description:",
+                        i18n::tr(self.locale, Key::PromptEnterDescription),
                         String::new(),
                     ),
                     Err(err) => self.fail_prompt(prompt, err.to_string()),
@@ -963,12 +974,10 @@ impl App {
                 if let Some(rule) = &event.recurrence
                     && !rule.matches(event.start.date(), new_start.date())
                 {
+                    let date = crate::ui::format_date_public(new_start.date());
                     self.fail_prompt(
                         prompt,
-                        format!(
-                            "Repetition must begin on start day ({}); any change discarded.",
-                            crate::ui::format_date_public(new_start.date())
-                        ),
+                        i18n::trf(self.locale, Key::ErrorRecurrenceStartDay, &[&date]),
                     );
                     return;
                 }
@@ -976,7 +985,7 @@ impl App {
                 if new_start > old_end {
                     self.fail_prompt(
                         prompt,
-                        "Invalid time: start time must come before end time!".into(),
+                        i18n::tr(self.locale, Key::ErrorStartBeforeEnd).into(),
                     );
                     return;
                 }
@@ -1006,10 +1015,7 @@ impl App {
                     let mut next = prompt;
                     next.input = format_edit_dt(event.end_on_start());
                     next.cursor = next.input.len();
-                    next.error = Some(
-                        "Date: YYYY-MM-DD (and/or time), year or month may be omitted. Time: hh:mm (hh: or :mm) or hhmm. Duration: +mm, +hh:mm, +??d??h??m."
-                            .into(),
-                    );
+                    next.error = Some(i18n::tr(self.locale, Key::PromptEditEndHelp).into());
                     self.mode = Mode::Prompt(next);
                     return;
                 }
@@ -1019,7 +1025,7 @@ impl App {
                         if duration < 0 {
                             self.fail_prompt(
                                 prompt,
-                                "Invalid date: end time must come after start time.".to_string(),
+                                i18n::tr(self.locale, Key::ErrorEndAfterStart).into(),
                             );
                             return;
                         }
@@ -1046,7 +1052,11 @@ impl App {
                     Err(err) => {
                         self.fail_prompt(
                             prompt,
-                            format!("Не удалось прочитать {}: {err}", path.display()),
+                            i18n::trf(
+                                self.locale,
+                                Key::ImportReadFailed,
+                                &[&path.display().to_string(), &err.to_string()],
+                            ),
                         );
                         return;
                     }
@@ -1056,11 +1066,13 @@ impl App {
                         self.mode = Mode::Normal;
                         self.marked.clear();
                         self.selected_occ = None;
-                        self.message = Some(format!(
-                            "Импорт: {} ({} событий, {} пропущено)",
-                            path.display(),
-                            summary.apps + summary.events,
-                            summary.skipped
+                        let path_text = path.display().to_string();
+                        let count = (summary.apps + summary.events).to_string();
+                        let skipped = summary.skipped.to_string();
+                        self.message = Some(i18n::trf(
+                            self.locale,
+                            Key::ImportDone,
+                            &[&path_text, &count, &skipped],
                         ));
                         self.refresh_after_mutation(None);
                     }
@@ -1087,7 +1099,11 @@ impl App {
                 match crate::ics::export_to_file(&mut self.db, &indices, &path) {
                     Ok(()) => {
                         self.mode = Mode::Normal;
-                        self.message = Some(format!("Экспортировано событий: {}", indices.len()));
+                        self.message = Some(i18n::trf(
+                            self.locale,
+                            Key::ExportDone,
+                            &[&indices.len().to_string()],
+                        ));
                         self.refresh_after_mutation(None);
                     }
                     Err(err) => self.fail_prompt(prompt, err.to_string()),
@@ -1112,12 +1128,10 @@ impl App {
                 if let Some(rule) = &event.recurrence
                     && !rule.matches(event.start.date(), new_start.date())
                 {
+                    let date = crate::ui::format_date_public(new_start.date());
                     self.fail_prompt(
                         prompt,
-                        format!(
-                            "Repetition must begin on start day ({}); any change discarded.",
-                            crate::ui::format_date_public(new_start.date())
-                        ),
+                        i18n::trf(self.locale, Key::ErrorRecurrenceStartDay, &[&date]),
                     );
                     return;
                 }
@@ -1180,7 +1194,7 @@ impl App {
                     .unwrap_or_default();
                 self.start_prompt(
                     PromptKind::EditStart { index },
-                    "Enter start date [YYYY-MM-DD] and/or time ([hh:mm] or [hhmm]):",
+                    i18n::tr(self.locale, Key::PromptEditStart),
                     initial,
                 )
             }
@@ -1192,7 +1206,7 @@ impl App {
                     .unwrap_or_default();
                 self.start_prompt(
                     PromptKind::EditEnd { index },
-                    "Enter end date (and/or time) or duration ('?' for input formats):",
+                    i18n::tr(self.locale, Key::PromptEditEnd),
                     initial,
                 )
             }
@@ -1204,7 +1218,7 @@ impl App {
                     .unwrap_or_default();
                 self.start_prompt(
                     PromptKind::EditSummary { index },
-                    "Enter the new item description:",
+                    i18n::tr(self.locale, Key::PromptEditSummary),
                     initial,
                 );
             }
@@ -1216,7 +1230,7 @@ impl App {
                     .unwrap_or_default();
                 self.start_prompt(
                     PromptKind::Move { index },
-                    "Enter start date [YYYY-MM-DD] and/or time ([hh:mm] or [hhmm]):",
+                    i18n::tr(self.locale, Key::PromptEditStart),
                     initial,
                 )
             }
@@ -1226,23 +1240,23 @@ impl App {
                         PromptKind::ExportPath {
                             scope: ExportUiScope::One(key),
                         },
-                        "Экспорт в ICS (путь к файлу):",
+                        i18n::tr(self.locale, Key::PromptExportOne),
                         "event.ics".into(),
                     );
                 } else {
-                    self.message = Some("Событие не выбрано".into());
+                    self.message = Some(i18n::tr(self.locale, Key::NoEventSelected).into());
                 }
             }
             ChoiceAction::ExportMarked => {
                 if self.marked.is_empty() {
-                    self.message = Some("Нет отмеченных событий (Space)".into());
+                    self.message = Some(i18n::tr(self.locale, Key::NoMarkedEvents).into());
                 } else {
                     let keys: Vec<OccKey> = self.marked.iter().copied().collect();
                     self.start_prompt(
                         PromptKind::ExportPath {
                             scope: ExportUiScope::Marked(keys),
                         },
-                        "Экспорт отмеченных в ICS (путь к файлу):",
+                        i18n::tr(self.locale, Key::PromptExportMarked),
                         "events.ics".into(),
                     );
                 }
@@ -1252,7 +1266,7 @@ impl App {
                     PromptKind::ExportPath {
                         scope: ExportUiScope::All,
                     },
-                    "Экспорт всех в ICS (путь к файлу):",
+                    i18n::tr(self.locale, Key::PromptExportAll),
                     "events.ics".into(),
                 );
             }
@@ -1484,6 +1498,7 @@ mod tests {
         let path = dir.join("apts");
         let db = Db::open(&path).unwrap();
         let mut app = App::new_on(db, date(2026, 12, 24));
+        app.locale = Locale::Ru;
         app.set_screen(80, 24);
         (app, path)
     }
@@ -1736,7 +1751,13 @@ mod tests {
         }
         app.set_selected_day(date(2026, 12, 24));
         let lay = ui::layout(app.screen);
-        let rows = ui::build_rows(&app.db, app.selected_day, app.selected_occ, lay.list.width);
+        let rows = ui::build_rows(
+            &app.db,
+            app.selected_day,
+            app.selected_occ,
+            lay.list.width,
+            app.locale,
+        );
         let target = rows
             .iter()
             .enumerate()
@@ -1805,7 +1826,7 @@ mod tests {
         let Mode::Prompt(prompt) = &app.mode else {
             panic!("prompt expected");
         };
-        assert!(prompt.error.as_deref().unwrap().contains("start time"));
+        assert!(prompt.error.as_deref().unwrap().contains("раньше"));
         assert_eq!(app.db.events()[0].start.time().to_string(), "08:30:00");
         press(&mut app, KeyCode::Esc);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
@@ -1993,6 +2014,7 @@ mod tests {
             app.selected_occ,
             app.screen.width - 23,
             &app.marked,
+            app.locale,
         );
         assert!(
             rows.iter()
@@ -2219,5 +2241,25 @@ mod tests {
 
         let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         visit(&source, &concat!("r", "cal"));
+    }
+
+    #[test]
+    fn prompts_and_errors_switch_language_with_app_locale() {
+        let (mut app, path) = test_app("locale-prompts");
+        app.locale = Locale::Ru;
+        ch(&mut app, 'i');
+        let Mode::Prompt(prompt) = &app.mode else {
+            panic!("prompt expected");
+        };
+        assert!(prompt.message.starts_with("Импорт"));
+        press(&mut app, KeyCode::Esc);
+        app.locale = Locale::En;
+        ch(&mut app, 'i');
+        let Mode::Prompt(prompt) = &app.mode else {
+            panic!("prompt expected");
+        };
+        assert!(prompt.message.starts_with("Import"));
+        press(&mut app, KeyCode::Esc);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 }
