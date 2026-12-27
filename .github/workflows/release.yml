@@ -4,11 +4,11 @@ on:
   push:
     tags:
       - "v*"
-      - "rcal-v*"
+      - "ratcal-v*"
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to build, e.g. v0.1.0 or rcal-v0.1.0"
+        description: "Release tag to build, e.g. v0.1.0 or ratcal-v0.1.0"
         required: true
         type: string
       draft:
@@ -42,10 +42,10 @@ jobs:
           version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
           tag="${RELEASE_TAG}"
           case "$tag" in
-            rcal-v*) tag_version="${tag#rcal-v}" ;;
+            ratcal-v*) tag_version="${tag#ratcal-v}" ;;
             v*) tag_version="${tag#v}" ;;
             *)
-              echo "::error::Unsupported release tag '$tag'; expected vX.Y.Z or rcal-vX.Y.Z"
+              echo "::error::Unsupported release tag '$tag'; expected vX.Y.Z or ratcal-vX.Y.Z"
               exit 1
               ;;
           esac
@@ -53,18 +53,18 @@ jobs:
             echo "::error::Tag '$tag' does not match Cargo.toml version '$version'"
             exit 1
           fi
-          echo "Releasing rcal $version from tag $tag"
+          echo "Releasing ratcal $version from tag $tag"
 
       - name: Format check
-        #working-directory: rcal
+        #working-directory: ratcal
         run: cargo fmt --check
 
       - name: Test
-        #working-directory: rcal
+        #working-directory: ratcal
         run: cargo test --all-targets
 
       - name: Clippy
-        #working-directory: rcal
+        #working-directory: ratcal
         run: cargo clippy --all-targets -- -D warnings
 
   build:
@@ -103,7 +103,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends ${{ matrix.apt }}
 
       - name: Build
-        #working-directory: rcal
+        #working-directory: ratcal
         shell: bash
         env:
           LINKER_VAR: ${{ matrix.linker_var }}
@@ -113,18 +113,18 @@ jobs:
           if [ -n "${LINKER_VAR:-}" ] && [ -n "${LINKER:-}" ]; then
             export "${LINKER_VAR}=${LINKER}"
           fi
-          cargo build --release --target "${{ matrix.target }}" --bin rcal
+          cargo build --release --target "${{ matrix.target }}" --bin ratcal
 
       - name: Package (Unix)
         if: runner.os != 'Windows'
         shell: bash
         run: |
           set -euo pipefail
-          stage="stage/rcal-${RELEASE_TAG}-${{ matrix.target }}"
+          stage="stage/ratcal-${RELEASE_TAG}-${{ matrix.target }}"
           mkdir -p "$stage" dist
-          install -m 0755 "target/${{ matrix.target }}/release/rcal" "$stage/"
+          install -m 0755 "target/${{ matrix.target }}/release/ratcal" "$stage/"
           cp README.md LICENSE "$stage/"
-          tar -C stage -czf "dist/rcal-${RELEASE_TAG}-${{ matrix.target }}.tar.gz" "$(basename "$stage")"
+          tar -C stage -czf "dist/ratcal-${RELEASE_TAG}-${{ matrix.target }}.tar.gz" "$(basename "$stage")"
 
       - name: Package (Windows)
         if: runner.os == 'Windows'
@@ -132,19 +132,19 @@ jobs:
         run: |
           $tag = $env:RELEASE_TAG
           $target = "${{ matrix.target }}"
-          $stage = "stage/rcal-$tag-$target"
+          $stage = "stage/ratcal-$tag-$target"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item "target/$target/release/rcal.exe" $stage
+          Copy-Item "target/$target/release/ratcal.exe" $stage
           Copy-Item "README.md" $stage
           Copy-Item "LICENSE" $stage
-          Compress-Archive -Path "$stage/*" -DestinationPath "dist/rcal-$tag-$target.zip"
+          Compress-Archive -Path "$stage/*" -DestinationPath "dist/ratcal-$tag-$target.zip"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: rcal-${{ matrix.target }}
-          path: dist/rcal-*-${{ matrix.target }}.${{ matrix.ext }}
+          name: ratcal-${{ matrix.target }}
+          path: dist/ratcal-*-${{ matrix.target }}.${{ matrix.ext }}
           if-no-files-found: error
 
   release:
