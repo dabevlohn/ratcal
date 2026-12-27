@@ -13,13 +13,14 @@ use crate::app::{App, Focus, Mode, OccKey};
 use crate::db::{Db, Occurrence};
 use crate::i18n::{self, Key, Locale};
 
-pub const MIN_WIDTH: u16 = 50;
-pub const MIN_HEIGHT: u16 = 12;
 const LEFT_WIDTH: u16 = 23;
 pub const DEFAULT_MIDDLE_WIDTH: u16 = 36;
-pub const MIN_MIDDLE_WIDTH: u16 = 20;
+pub const MIN_MIDDLE_WIDTH: u16 = 36;
 pub const MAX_MIDDLE_WIDTH: u16 = 80;
-const MIN_NOTE_WIDTH: u16 = 10;
+pub const MIN_WIDTH: u16 = LEFT_WIDTH + MIN_MIDDLE_WIDTH;
+pub const MIN_HEIGHT: u16 = 12;
+const MIN_NOTE_WIDTH: u16 = 22;
+const MIN_WIDTH_WITH_NOTE: u16 = 80;
 const CALENDAR_HEIGHT: u16 = 10;
 const CALENDAR_MARGIN: u16 = 1;
 const WINDOW_DAYS: i64 = 370;
@@ -93,14 +94,15 @@ pub fn layout_with_width(area: Rect, middle_width: u16) -> UiLayout {
     };
     let available = main.width.saturating_sub(left_width);
     let requested = middle_width.clamp(MIN_MIDDLE_WIDTH, MAX_MIDDLE_WIDTH);
-    // Only shrink the fixed middle column when the terminal cannot fit the
-    // left column, the requested middle column and a usable note column.
-    let middle = if available < requested + MIN_NOTE_WIDTH {
-        available.saturating_sub(MIN_NOTE_WIDTH).min(requested)
+    let remaining = available.saturating_sub(requested);
+    // The note column is hidden below 80 columns and whenever it cannot keep
+    // its 22-column minimum. The middle column never shrinks below 36.
+    let show_note = main.width >= MIN_WIDTH_WITH_NOTE && remaining >= MIN_NOTE_WIDTH;
+    let (middle, note_width) = if show_note {
+        (requested, remaining)
     } else {
-        requested
+        (available.max(MIN_MIDDLE_WIDTH), 0)
     };
-    let note_width = available.saturating_sub(middle);
     let middle_x = main.x + left_width;
     let right_header = Rect {
         x: middle_x,
@@ -1456,28 +1458,51 @@ mod tests {
     }
 
     #[test]
-    fn middle_column_stays_fixed_across_widths() {
-        for width in [80, 120, 200] {
+    fn middle_column_stays_fixed_when_right_column_is_visible() {
+        for width in [81, 120, 200] {
             let lay = layout(Rect::new(0, 0, width, 30));
             assert_eq!(lay.list.width, DEFAULT_MIDDLE_WIDTH);
             assert_eq!(lay.right_header.width, DEFAULT_MIDDLE_WIDTH);
             assert_eq!(lay.note.width, width - LEFT_WIDTH - DEFAULT_MIDDLE_WIDTH);
+            assert!(lay.note.width >= MIN_NOTE_WIDTH);
             assert_eq!(lay.note.x, lay.list.x + lay.list.width);
             assert_eq!(lay.note.x + lay.note.width, width);
         }
     }
 
     #[test]
-    fn middle_column_shrinks_only_when_terminal_is_too_narrow() {
-        let narrow = layout_with_width(Rect::new(0, 0, 50, 24), DEFAULT_MIDDLE_WIDTH);
-        assert_eq!(narrow.list.width, 50 - LEFT_WIDTH - MIN_NOTE_WIDTH);
-        assert_eq!(narrow.note.width, MIN_NOTE_WIDTH);
-        let wide = layout_with_width(Rect::new(0, 0, 120, 24), 80);
-        assert_eq!(wide.list.width, 80);
-        let clamped = layout_with_width(Rect::new(0, 0, 120, 24), 200);
+    fn right_column_hides_below_80_and_respects_minimum_widths() {
+        for width in [59, 70, 79] {
+            let lay = layout_with_width(Rect::new(0, 0, width, 24), DEFAULT_MIDDLE_WIDTH);
+            assert_eq!(lay.note.width, 0, "width {width}");
+            assert_eq!(lay.list.width, width - LEFT_WIDTH, "width {width}");
+            assert!(lay.list.width >= MIN_MIDDLE_WIDTH, "width {width}");
+        }
+        // At 80 columns the remaining 21 cells are below the 22-cell note
+        // minimum, so the note stays hidden until 81 columns.
+        let at_80 = layout_with_width(Rect::new(0, 0, 80, 24), DEFAULT_MIDDLE_WIDTH);
+        assert_eq!(at_80.note.width, 0);
+        assert_eq!(at_80.list.width, 80 - LEFT_WIDTH);
+
+        let at_81 = layout_with_width(Rect::new(0, 0, 81, 24), DEFAULT_MIDDLE_WIDTH);
+        assert_eq!(at_81.list.width, DEFAULT_MIDDLE_WIDTH);
+        assert_eq!(at_81.note.width, MIN_NOTE_WIDTH);
+
+        let configured_wide = layout_with_width(Rect::new(0, 0, 130, 24), 80);
+        assert_eq!(configured_wide.list.width, 80);
+        assert_eq!(configured_wide.note.width, 27);
+
+        let clamped = layout_with_width(Rect::new(0, 0, 140, 24), 200);
         assert_eq!(clamped.list.width, MAX_MIDDLE_WIDTH);
+        assert_eq!(clamped.note.width, 140 - LEFT_WIDTH - MAX_MIDDLE_WIDTH);
+
         let minimum = layout_with_width(Rect::new(0, 0, 120, 24), 1);
         assert_eq!(minimum.list.width, MIN_MIDDLE_WIDTH);
+        assert_eq!(minimum.note.width, 120 - LEFT_WIDTH - MIN_MIDDLE_WIDTH);
+
+        let too_narrow_for_configured = layout_with_width(Rect::new(0, 0, 120, 24), 80);
+        assert_eq!(too_narrow_for_configured.note.width, 0);
+        assert_eq!(too_narrow_for_configured.list.width, 120 - LEFT_WIDTH);
     }
 
     #[test]
@@ -1560,10 +1585,10 @@ mod tests {
         let notes = path.parent().unwrap().join("notes");
         std::fs::create_dir_all(&notes).unwrap();
         std::fs::write(notes.join("1"), "Текст").unwrap();
-        app.set_screen(80, 24);
+        app.set_screen(100, 24);
         app.set_selected_day(date(2026, 12, 24));
-        let buffer = render_to_buffer(&app, 80, 24);
-        let lay = layout(Rect::new(0, 0, 80, 24));
+        let buffer = render_to_buffer(&app, 100, 24);
+        let lay = layout(Rect::new(0, 0, 100, 24));
         let inner = note_inner(lay.note);
         assert_eq!(inner.x, lay.note.x + 2);
         assert_eq!(inner.y, lay.note.y + 2);
@@ -1587,11 +1612,11 @@ mod tests {
         std::fs::create_dir_all(&notes).unwrap();
         std::fs::write(notes.join("1"), "Заметка первый").unwrap();
         std::fs::write(notes.join("2"), "Заметка второй").unwrap();
-        app.set_screen(80, 24);
+        app.set_screen(100, 24);
         app.set_selected_day(date(2026, 12, 24));
         app.focus = Focus::Events;
 
-        let wide = buffer_text(&render_to_buffer(&app, 80, 24));
+        let wide = buffer_text(&render_to_buffer(&app, 100, 24));
         assert!(wide.contains("Заметка первый"), "{wide}");
         assert!(!wide.contains("Заметка второй"), "{wide}");
 
@@ -1599,12 +1624,15 @@ mod tests {
             crossterm::event::KeyCode::Down,
             crossterm::event::KeyModifiers::NONE,
         ));
-        let second_view = buffer_text(&render_to_buffer(&app, 80, 24));
+        let second_view = buffer_text(&render_to_buffer(&app, 100, 24));
         assert!(second_view.contains("Заметка второй"), "{second_view}");
         assert!(!second_view.contains("Заметка первый"), "{second_view}");
 
-        app.set_screen(71, 24);
-        let narrow = buffer_text(&render_to_buffer(&app, 71, 24));
+        app.set_screen(80, 24);
+        let at_80 = buffer_text(&render_to_buffer(&app, 80, 24));
+        assert!(!at_80.contains("Заметка второй"), "{at_80}");
+        app.set_screen(79, 24);
+        let narrow = buffer_text(&render_to_buffer(&app, 79, 24));
         assert!(!narrow.contains("Заметка второй"), "{narrow}");
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
@@ -1638,9 +1666,9 @@ mod tests {
         let notes = path.parent().unwrap().join("notes");
         std::fs::create_dir_all(&notes).unwrap();
         std::fs::write(notes.join("1"), "Выделенный текст").unwrap();
-        app.set_screen(80, 24);
+        app.set_screen(100, 24);
         app.set_selected_day(date(2026, 12, 24));
-        let lay = layout(Rect::new(0, 0, 80, 24));
+        let lay = layout(Rect::new(0, 0, 100, 24));
         let inner = note_inner(lay.note);
         let wrapped = wrap_note(&app.note_text, inner.width as usize);
         let start = note_anchor_at(&wrapped, 0, 0).unwrap();
@@ -1649,7 +1677,7 @@ mod tests {
             anchor: start,
             cursor: end,
         });
-        let buffer = render_to_buffer(&app, 80, 24);
+        let buffer = render_to_buffer(&app, 100, 24);
         let cell = &buffer[(inner.x, inner.y)];
         assert!(
             cell.modifier.contains(Modifier::REVERSED),

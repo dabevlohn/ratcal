@@ -2151,7 +2151,7 @@ mod tests {
         std::fs::create_dir_all(&notes).unwrap();
         let note = "Первая строка\nВторая строка";
         std::fs::write(notes.join("1"), note).unwrap();
-        app.set_screen(80, 24);
+        app.set_screen(100, 24);
         app.set_selected_day(date(2026, 12, 24));
         app.focus = Focus::Events;
         assert_eq!(app.note_text, note);
@@ -2196,7 +2196,7 @@ mod tests {
         let notes = path.parent().unwrap().join("notes");
         std::fs::create_dir_all(&notes).unwrap();
         std::fs::write(notes.join("1"), "Текст заметки").unwrap();
-        app.set_screen(80, 24);
+        app.set_screen(100, 24);
         app.set_selected_day(date(2026, 12, 24));
         let (x, y) = note_cell(&app, 0);
         app.handle_mouse(mouse_event(MouseEventKind::Down(MouseButton::Left), x, y));
@@ -2220,7 +2220,7 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         std::fs::write(notes.join("1"), long_note).unwrap();
-        app.set_screen(80, 12);
+        app.set_screen(100, 12);
         app.set_selected_day(date(2026, 12, 24));
         let lay = ui::layout(app.screen);
         let inner = ui::note_inner(lay.note);

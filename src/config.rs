@@ -331,7 +331,11 @@ mod tests {
         fs::write(&path, "[ui]\nmiddle_width = 200\n").unwrap();
         assert_eq!(load_from(&path).unwrap().middle_width, 80);
         fs::write(&path, "[ui]\nmiddle_width = 3\n").unwrap();
-        assert_eq!(load_from(&path).unwrap().middle_width, 20);
+        assert_eq!(
+            load_from(&path).unwrap().middle_width,
+            crate::ui::MIN_MIDDLE_WIDTH
+        );
+        assert_eq!(load_from(&path).unwrap().middle_width, 36);
         let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 

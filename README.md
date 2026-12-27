@@ -31,7 +31,7 @@ events, notes (`DESCRIPTION`), UIDs and `LAST-MODIFIED` survive round-trips.
 
 ```toml
 [ui]
-middle_width = 36             # events column: default 36, clamped to 20..=80
+middle_width = 36             # events column: default 36, clamped to 36..=80
 [caldav]
 url = "https://example.com/dav/calendar/"
 username = "user"
@@ -44,7 +44,7 @@ verify_tls = true             # false is insecure and logs a warning
 The first non-empty of `LC_ALL`, `LC_MESSAGES`, `LANG` picks the UI language: `ru` for Russian,
 everything else (including `C`/`POSIX`) for English.
 
-Sync runs only manually; conflicts resolve by `LAST-MODIFIED`. A local deletion sends `DELETE`
+Note column is hidden below 80 columns or when less than 22 columns remain. Sync is manual; conflicts resolve by `LAST-MODIFIED`. A local deletion sends `DELETE`
 with `If-Match`; `412` restores the remote version instead, `404` drops the state entry. The
 deletion step aborts when the local DB is empty while state is non-empty, `--dry-run` prints the
 plan only, and the TUI asks for confirmation before deleting more than 5 events.
