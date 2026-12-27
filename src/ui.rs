@@ -5,7 +5,7 @@ use ratatui::Frame;
 use ratatui::layout::{Alignment, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span, Text};
-use ratatui::widgets::{Block, BorderType, Clear, Paragraph};
+use ratatui::widgets::{Block, BorderType, Clear, Padding, Paragraph};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -16,10 +16,12 @@ use crate::i18n::{self, Key, Locale};
 pub const MIN_WIDTH: u16 = 50;
 pub const MIN_HEIGHT: u16 = 12;
 const LEFT_WIDTH: u16 = 23;
-pub const MIN_WIDTH_WITH_NOTE: u16 = 72;
-const MIN_NOTE_WIDTH: u16 = 22;
-const MAX_NOTE_WIDTH: u16 = 40;
+pub const DEFAULT_MIDDLE_WIDTH: u16 = 36;
+pub const MIN_MIDDLE_WIDTH: u16 = 20;
+pub const MAX_MIDDLE_WIDTH: u16 = 80;
+const MIN_NOTE_WIDTH: u16 = 10;
 const CALENDAR_HEIGHT: u16 = 10;
+const CALENDAR_MARGIN: u16 = 1;
 const WINDOW_DAYS: i64 = 370;
 
 const WEEK_NUMBER_COLOR: Color = Color::Rgb(96, 96, 96);
@@ -34,15 +36,22 @@ pub fn base_style() -> Style {
 pub struct UiLayout {
     pub main: Rect,
     pub hint: Rect,
+    /// Calendar content area inside the reserved focus-frame margin.
     pub calendar: Rect,
+    pub calendar_frame: Rect,
     pub calendar_header: Rect,
+    pub today: Rect,
+    /// Middle-column events header.
     pub right_header: Rect,
     pub list: Rect,
-    /// Note column; zero-sized when the terminal is too narrow.
     pub note: Rect,
 }
 
 pub fn layout(area: Rect) -> UiLayout {
+    layout_with_width(area, DEFAULT_MIDDLE_WIDTH)
+}
+
+pub fn layout_with_width(area: Rect, middle_width: u16) -> UiLayout {
     let hint_height = area.height.min(1);
     let main = Rect {
         x: area.x,
@@ -57,11 +66,18 @@ pub fn layout(area: Rect) -> UiLayout {
         height: hint_height,
     };
     let left_width = LEFT_WIDTH.min(main.width);
-    let calendar = Rect {
+    let frame_height = (CALENDAR_HEIGHT + CALENDAR_MARGIN * 2).min(main.height);
+    let calendar_frame = Rect {
         x: main.x,
         y: main.y,
         width: left_width,
-        height: CALENDAR_HEIGHT.min(main.height),
+        height: frame_height,
+    };
+    let calendar = Rect {
+        x: main.x + CALENDAR_MARGIN.min(left_width),
+        y: main.y + CALENDAR_MARGIN.min(frame_height),
+        width: left_width.saturating_sub(CALENDAR_MARGIN * 2),
+        height: CALENDAR_HEIGHT.min(frame_height.saturating_sub(CALENDAR_MARGIN * 2)),
     };
     let calendar_header = Rect {
         x: calendar.x,
@@ -69,28 +85,37 @@ pub fn layout(area: Rect) -> UiLayout {
         width: calendar.width,
         height: calendar.height.min(1),
     };
-    let right_x = main.x + left_width;
-    let right_width = main.width.saturating_sub(left_width);
-    let (list_width, note_width) = if main.width >= MIN_WIDTH_WITH_NOTE {
-        let note_width = (right_width / 3).clamp(MIN_NOTE_WIDTH, MAX_NOTE_WIDTH);
-        (right_width.saturating_sub(note_width), note_width)
-    } else {
-        (right_width, 0)
+    let today = Rect {
+        x: main.x,
+        y: main.y + frame_height,
+        width: left_width,
+        height: main.height.saturating_sub(frame_height),
     };
+    let available = main.width.saturating_sub(left_width);
+    let requested = middle_width.clamp(MIN_MIDDLE_WIDTH, MAX_MIDDLE_WIDTH);
+    // Only shrink the fixed middle column when the terminal cannot fit the
+    // left column, the requested middle column and a usable note column.
+    let middle = if available < requested + MIN_NOTE_WIDTH {
+        available.saturating_sub(MIN_NOTE_WIDTH).min(requested)
+    } else {
+        requested
+    };
+    let note_width = available.saturating_sub(middle);
+    let middle_x = main.x + left_width;
     let right_header = Rect {
-        x: right_x,
+        x: middle_x,
         y: main.y,
-        width: list_width,
+        width: middle,
         height: main.height.min(1),
     };
     let list = Rect {
-        x: right_x,
+        x: middle_x,
         y: main.y + 1,
-        width: list_width,
+        width: middle,
         height: main.height.saturating_sub(1),
     };
     let note = Rect {
-        x: right_x + list_width,
+        x: middle_x + middle,
         y: main.y,
         width: note_width,
         height: main.height,
@@ -99,28 +124,30 @@ pub fn layout(area: Rect) -> UiLayout {
         main,
         hint,
         calendar,
+        calendar_frame,
         calendar_header,
+        today,
         right_header,
         list,
         note,
     }
 }
 
-/// Inner text area of the note panel (inside its single-cell border).
+/// Inner text area of the note panel (inside its border and uniform padding).
 pub fn note_inner(area: Rect) -> Rect {
-    if area.width <= 2 || area.height <= 2 {
+    if area.width <= 4 || area.height <= 4 {
         Rect::new(
-            area.x + area.width.min(1),
-            area.y + area.height.min(1),
+            area.x + area.width.min(2),
+            area.y + area.height.min(2),
             0,
             0,
         )
     } else {
         Rect {
-            x: area.x + 1,
-            y: area.y + 1,
-            width: area.width - 2,
-            height: area.height - 2,
+            x: area.x + 2,
+            y: area.y + 2,
+            width: area.width - 4,
+            height: area.height - 4,
         }
     }
 }
@@ -796,6 +823,17 @@ fn render_calendar(frame: &mut Frame, app: &App, layout: UiLayout) {
     if area.width == 0 || area.height == 0 {
         return;
     }
+    if app.focus == Focus::Calendar
+        && layout.calendar_frame.width > 0
+        && layout.calendar_frame.height > 0
+    {
+        frame.render_widget(
+            Block::bordered()
+                .border_type(BorderType::Plain)
+                .border_style(base_style()),
+            layout.calendar_frame,
+        );
+    }
     let geom = calendar_geometry(area, app.selected_day);
     let base = base_style();
     let first = app
@@ -895,6 +933,92 @@ fn render_calendar(frame: &mut Frame, app: &App, layout: UiLayout) {
                 height: 1,
             },
         );
+    }
+}
+
+fn wrap_chars(text: &str, width: usize) -> Vec<String> {
+    if width == 0 {
+        return Vec::new();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut lines = Vec::new();
+    let mut start = 0usize;
+    while start < chars.len() {
+        let remaining = chars.len() - start;
+        if remaining <= width {
+            lines.push(chars[start..].iter().collect());
+            break;
+        }
+        let end = start + width;
+        if chars[end].is_whitespace() {
+            lines.push(chars[start..end].iter().collect());
+            start = end;
+            continue;
+        }
+        if let Some(rel) = chars[start..end].iter().rposition(|c| c.is_whitespace()) {
+            let split = start + rel;
+            if split > start {
+                lines.push(chars[start..split].iter().collect());
+                start = split + 1;
+                continue;
+            }
+        }
+        lines.push(chars[start..end].iter().collect());
+        start = end;
+    }
+    lines
+}
+
+fn render_today(frame: &mut Frame, app: &App, area: Rect) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let count = app.db.occurrences_on_day(app.today).len();
+    let month = match app.locale {
+        Locale::Ru => i18n::month_genitive(app.locale, app.today.month0() as usize),
+        Locale::En => i18n::month_name(app.locale, app.today.month0() as usize),
+    };
+    let day = app.today.day().to_string();
+    let year = app.today.year().to_string();
+    let count = count.to_string();
+    let text = i18n::trf(app.locale, Key::TodayLine, &[&day, month, &year, &count]);
+    let lines = wrap_chars(&text, area.width as usize);
+    let digits = crate::bigdigits::render(app.today.day());
+    let can_show_digits = area.height as usize >= lines.len() + digits.len();
+    let base = base_style();
+    for (index, line) in lines.iter().enumerate() {
+        if index as u16 >= area.height {
+            break;
+        }
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(line.clone(), base))),
+            Rect {
+                x: area.x,
+                y: area.y + index as u16,
+                width: area.width,
+                height: 1,
+            },
+        );
+    }
+    if can_show_digits {
+        let digit_width = digits
+            .first()
+            .map(|line| line.chars().count() as u16)
+            .unwrap_or(0)
+            .min(area.width);
+        let x = area.x + (area.width - digit_width) / 2;
+        let y = area.y + lines.len() as u16;
+        for (row, line) in digits.iter().enumerate() {
+            frame.render_widget(
+                Paragraph::new(Line::from(Span::styled(line.clone(), base))),
+                Rect {
+                    x,
+                    y: y + row as u16,
+                    width: digit_width,
+                    height: 1,
+                },
+            );
+        }
     }
 }
 
@@ -1027,6 +1151,7 @@ fn render_note_box(
     let title = fit_left(title, area.width.saturating_sub(4) as usize);
     let block = Block::bordered()
         .border_type(BorderType::Plain)
+        .padding(Padding::uniform(1))
         .border_style(base.fg(PALE_GREEN))
         .style(base)
         .title(Span::styled(title, base.add_modifier(Modifier::BOLD)));
@@ -1111,8 +1236,9 @@ pub fn render(frame: &mut Frame, app: &App) {
         );
         return;
     }
-    let layout = layout(area);
+    let layout = layout_with_width(area, app.middle_width);
     render_calendar(frame, app, layout);
+    render_today(frame, app, layout.today);
     render_events(frame, app, layout);
     render_note_panel(frame, app, layout);
     render_bottom(frame, app, layout.hint);
@@ -1332,7 +1458,7 @@ mod tests {
         assert!(!week_cells.is_empty());
         assert!(week_cells.iter().all(|cell| cell.fg == WEEK_NUMBER_COLOR));
         assert_ne!(
-            buffer[(0, lay.calendar.y + 1)].fg,
+            buffer[(lay.calendar.x, lay.calendar.y + 1)].fg,
             WEEK_NUMBER_COLOR,
             "weekday labels must stay brighter than week numbers"
         );
@@ -1340,23 +1466,122 @@ mod tests {
     }
 
     #[test]
-    fn note_column_layout_hides_below_72_and_shows_at_72() {
-        let narrow = layout(Rect::new(0, 0, 71, 24));
-        assert_eq!(narrow.note.width, 0);
-        assert_eq!(narrow.right_header.x + narrow.right_header.width, 71);
-        assert_eq!(narrow.list.width, 71 - LEFT_WIDTH);
+    fn middle_column_stays_fixed_across_widths() {
+        for width in [80, 120, 200] {
+            let lay = layout(Rect::new(0, 0, width, 30));
+            assert_eq!(lay.list.width, DEFAULT_MIDDLE_WIDTH);
+            assert_eq!(lay.right_header.width, DEFAULT_MIDDLE_WIDTH);
+            assert_eq!(lay.note.width, width - LEFT_WIDTH - DEFAULT_MIDDLE_WIDTH);
+            assert_eq!(lay.note.x, lay.list.x + lay.list.width);
+            assert_eq!(lay.note.x + lay.note.width, width);
+        }
+    }
 
-        let threshold = layout(Rect::new(0, 0, 72, 24));
-        assert!(threshold.note.width >= MIN_NOTE_WIDTH);
-        assert_eq!(threshold.list.width + threshold.note.width, 72 - LEFT_WIDTH);
-        assert_eq!(threshold.note.x, threshold.list.x + threshold.list.width);
-        assert_eq!(threshold.note.x + threshold.note.width, 72);
-        assert_eq!(threshold.right_header.width, threshold.list.width);
+    #[test]
+    fn middle_column_shrinks_only_when_terminal_is_too_narrow() {
+        let narrow = layout_with_width(Rect::new(0, 0, 50, 24), DEFAULT_MIDDLE_WIDTH);
+        assert_eq!(narrow.list.width, 50 - LEFT_WIDTH - MIN_NOTE_WIDTH);
+        assert_eq!(narrow.note.width, MIN_NOTE_WIDTH);
+        let wide = layout_with_width(Rect::new(0, 0, 120, 24), 80);
+        assert_eq!(wide.list.width, 80);
+        let clamped = layout_with_width(Rect::new(0, 0, 120, 24), 200);
+        assert_eq!(clamped.list.width, MAX_MIDDLE_WIDTH);
+        let minimum = layout_with_width(Rect::new(0, 0, 120, 24), 1);
+        assert_eq!(minimum.list.width, MIN_MIDDLE_WIDTH);
+    }
 
-        let wide = layout(Rect::new(0, 0, 120, 30));
-        assert!(wide.note.width >= MIN_NOTE_WIDTH);
-        assert!(wide.note.width <= MAX_NOTE_WIDTH);
-        assert_eq!(wide.note.x + wide.note.width, 120);
+    #[test]
+    fn calendar_focus_frame_is_plain_and_does_not_shift_calendar() {
+        let (mut app, path) = test_app("focus-frame");
+        app.focus = Focus::Calendar;
+        app.set_screen(80, 24);
+        let focused = buffer_text(&render_to_buffer(&app, 80, 24));
+        let lay = layout(Rect::new(0, 0, 80, 24));
+        let frame_line = focused.lines().nth(lay.calendar_frame.y as usize).unwrap();
+        assert_eq!(
+            frame_line.chars().nth(lay.calendar_frame.x as usize),
+            Some('┌')
+        );
+        assert!(frame_line.contains('─'));
+        app.focus = Focus::Events;
+        let unfocused = buffer_text(&render_to_buffer(&app, 80, 24));
+        let unfocused_frame_line = unfocused
+            .lines()
+            .nth(lay.calendar_frame.y as usize)
+            .unwrap();
+        assert_ne!(
+            unfocused_frame_line
+                .chars()
+                .nth(lay.calendar_frame.x as usize),
+            Some('┌')
+        );
+        let focused_calendar: Vec<&str> = focused
+            .lines()
+            .skip(lay.calendar.y as usize)
+            .take(lay.calendar.height as usize)
+            .collect();
+        let unfocused_calendar: Vec<&str> = unfocused
+            .lines()
+            .skip(lay.calendar.y as usize)
+            .take(lay.calendar.height as usize)
+            .collect();
+        let slice = |line: &str| -> String {
+            line.chars()
+                .skip(lay.calendar.x as usize)
+                .take(lay.calendar.width as usize)
+                .collect()
+        };
+        let focused_content: Vec<String> = focused_calendar.iter().map(|l| slice(l)).collect();
+        let unfocused_content: Vec<String> = unfocused_calendar.iter().map(|l| slice(l)).collect();
+        assert_eq!(focused_content, unfocused_content);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn today_module_renders_localized_text_digits_and_event_count() {
+        let (mut app, path) = test_app("today-module");
+        app.db.add_all_day(date(2026, 12, 24), "Сегодня").unwrap();
+        app.set_screen(80, 24);
+        let ru = buffer_text(&render_to_buffer(&app, 80, 24));
+        assert!(ru.contains("сегодня 24 декабря 2026"), "{ru}");
+        assert!(ru.contains("событий: 1"), "{ru}");
+        let digit = crate::bigdigits::render(24);
+        for row in &digit {
+            assert!(ru.contains(row.as_str()), "missing big digit row {row:?}");
+        }
+        app.locale = Locale::En;
+        let en = buffer_text(&render_to_buffer(&app, 80, 24));
+        assert!(en.contains("today 24 December 2026"), "{en}");
+        assert!(en.contains("events: 1"), "{en}");
+
+        app.set_screen(80, 18);
+        let small = buffer_text(&render_to_buffer(&app, 80, 18));
+        assert!(small.contains("today 24 December 2026"), "{small}");
+        assert!(!small.contains(&crate::bigdigits::render(24)[0]), "{small}");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn note_text_is_inside_uniform_padding() {
+        let (mut app, path) = test_app("note-padding");
+        let mut event = crate::model::Event::all_day(date(2026, 12, 24), 1, "Заметка");
+        event.description = Some("1".into());
+        app.db.add(event).unwrap();
+        let notes = path.parent().unwrap().join("notes");
+        std::fs::create_dir_all(&notes).unwrap();
+        std::fs::write(notes.join("1"), "Текст").unwrap();
+        app.set_screen(80, 24);
+        app.set_selected_day(date(2026, 12, 24));
+        let buffer = render_to_buffer(&app, 80, 24);
+        let lay = layout(Rect::new(0, 0, 80, 24));
+        let inner = note_inner(lay.note);
+        assert_eq!(inner.x, lay.note.x + 2);
+        assert_eq!(inner.y, lay.note.y + 2);
+        assert_eq!(inner.width, lay.note.width - 4);
+        assert_eq!(inner.height, lay.note.height - 4);
+        let text = buffer_text(&buffer);
+        assert!(text.contains("Текст"));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[test]

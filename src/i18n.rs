@@ -10,7 +10,6 @@ pub enum Locale {
 pub struct Tables {
     pub keys: &'static [&'static str],
     pub months: [&'static str; 12],
-    #[allow(dead_code)]
     pub months_genitive: [&'static str; 12],
     pub weekdays: [&'static str; 7],
 }
@@ -55,6 +54,7 @@ macro_rules! define_keys {
 
 define_keys! {
     EmptyEvents => "No events", "Нет событий";
+    TodayLine => "today {} {} {}  events: {}", "сегодня {} {} {}  событий: {}";
     EventsHeader => " Events", " События";
     NoteTitle => "Note", "Заметка";
     HintCalendar => "q Quit Tab Events a Add ^G Today hjkl Move s Sync", "q Выход Tab События a Добавить ^G Сегодня hjkl Ход s Синх.";
@@ -215,7 +215,6 @@ pub fn month_name(locale: Locale, month_zero_based: usize) -> &'static str {
     tables(locale).months[month_zero_based.min(11)]
 }
 
-#[allow(dead_code)]
 pub fn month_genitive(locale: Locale, month_zero_based: usize) -> &'static str {
     tables(locale).months_genitive[month_zero_based.min(11)]
 }

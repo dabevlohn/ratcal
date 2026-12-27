@@ -13,6 +13,7 @@ use ratatui::layout::Rect;
 
 mod app;
 mod apts;
+mod bigdigits;
 mod caldav;
 mod cli;
 mod clipboard;
@@ -131,8 +132,10 @@ fn restore_terminal() {
 
 fn run() -> Result<()> {
     config::ensure_default()?;
+    let cfg = config::load_default()?;
     let db = Db::open_default()?;
     let mut app = App::new(db);
+    app.middle_width = cfg.middle_width;
     let mut session = TerminalSession::enter()?;
     let size = session.terminal.size()?;
     app.set_screen(size.width, size.height);

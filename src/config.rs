@@ -25,7 +25,9 @@ fn template() -> String {
 # username = \"user\"\n\
 # password = \"secret\"\n\
 # password_cmd = \"pass show caldav\"\n\
-# verify_tls = true\n",
+# verify_tls = true\n\
+# [ui]\n\
+# middle_width = 36\n",
         crate::app::app_name()
     )
 }
@@ -34,6 +36,18 @@ fn template() -> String {
 struct RawConfig {
     #[serde(default)]
     caldav: Option<RawCaldav>,
+    #[serde(default)]
+    ui: Option<RawUi>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct RawUi {
+    #[serde(default = "default_middle_width")]
+    middle_width: u16,
+}
+
+fn default_middle_width() -> u16 {
+    crate::ui::DEFAULT_MIDDLE_WIDTH
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -111,6 +125,7 @@ impl CaldavConfig {
 #[derive(Debug, Clone)]
 pub struct Config {
     pub caldav: Option<CaldavConfig>,
+    pub middle_width: u16,
 }
 
 /// Per-application configuration directory under the platform config root.
@@ -199,7 +214,15 @@ pub fn load_from(path: &Path) -> Result<Config> {
             })
         })
         .transpose()?;
-    Ok(Config { caldav })
+    let middle_width = raw
+        .ui
+        .map(|ui| ui.middle_width)
+        .unwrap_or(default_middle_width())
+        .clamp(crate::ui::MIN_MIDDLE_WIDTH, crate::ui::MAX_MIDDLE_WIDTH);
+    Ok(Config {
+        caldav,
+        middle_width,
+    })
 }
 
 pub fn load_default() -> Result<Config> {
@@ -246,6 +269,8 @@ mod tests {
         let text = fs::read_to_string(&path).unwrap();
         assert!(text.contains("# [caldav]"));
         assert!(text.contains("# verify_tls = true"));
+        assert!(text.contains("# [ui]"));
+        assert!(text.contains("# middle_width = 36"));
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -290,6 +315,23 @@ mod tests {
         assert_eq!(cfg.password().unwrap(), "pw");
         fs::write(&path, "").unwrap();
         assert!(load_from(&path).unwrap().caldav.is_none());
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn ui_middle_width_defaults_and_clamps() {
+        let path = temp_path("middle-width");
+        fs::write(&path, "").unwrap();
+        assert_eq!(
+            load_from(&path).unwrap().middle_width,
+            crate::ui::DEFAULT_MIDDLE_WIDTH
+        );
+        fs::write(&path, "[ui]\nmiddle_width = 80\n").unwrap();
+        assert_eq!(load_from(&path).unwrap().middle_width, 80);
+        fs::write(&path, "[ui]\nmiddle_width = 200\n").unwrap();
+        assert_eq!(load_from(&path).unwrap().middle_width, 80);
+        fs::write(&path, "[ui]\nmiddle_width = 3\n").unwrap();
+        assert_eq!(load_from(&path).unwrap().middle_width, 20);
         let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 

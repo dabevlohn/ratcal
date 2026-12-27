@@ -179,6 +179,7 @@ pub struct App {
     pending_clipboard: Option<String>,
     sync_requested: bool,
     pub locale: Locale,
+    pub middle_width: u16,
 }
 
 impl App {
@@ -209,6 +210,7 @@ impl App {
             pending_clipboard: None,
             sync_requested: false,
             locale: i18n::current(),
+            middle_width: ui::DEFAULT_MIDDLE_WIDTH,
         };
         app.sync_selection(false);
         app.ensure_visible();
@@ -218,7 +220,11 @@ impl App {
     pub fn set_screen(&mut self, width: u16, height: u16) {
         self.screen = Rect::new(0, 0, width, height);
         self.ensure_visible();
-        if ui::layout(self.screen).note.width == 0 {
+        if ui::layout_with_width(self.screen, self.middle_width)
+            .note
+            .width
+            == 0
+        {
             self.note_scroll = 0;
             self.note_selection = None;
             self.note_dragging = false;
@@ -226,7 +232,7 @@ impl App {
     }
 
     fn list_rows(&self) -> (Vec<ui::DisplayRow>, usize) {
-        let lay = ui::layout(self.screen);
+        let lay = ui::layout_with_width(self.screen, self.middle_width);
         let rows = ui::build_rows_marked(
             &self.db,
             self.selected_day,
@@ -1304,7 +1310,7 @@ impl App {
     }
 
     fn handle_mouse_event(&mut self, mouse: MouseEvent) {
-        let lay = ui::layout(self.screen);
+        let lay = ui::layout_with_width(self.screen, self.middle_width);
         match mouse.kind {
             MouseEventKind::ScrollDown | MouseEventKind::ScrollUp => {
                 if lay.note.width > 0 && contains(lay.note, mouse.column, mouse.row) {
@@ -2154,7 +2160,7 @@ mod tests {
             Some("Первая строка\nВторая")
         );
 
-        app.set_screen(71, 24);
+        app.set_screen(20, 24);
         assert!(app.note_selection.is_none());
         assert_eq!(app.note_scroll, 0);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());

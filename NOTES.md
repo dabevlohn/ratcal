@@ -29,3 +29,4 @@
 - P1: display name comes from argv[0] file stem (`app::app_name`); protocol/path identifiers use its ASCII-safe form (`app::app_id`), and a test forbids the legacy name literal in `src/`.
 - P2: config and data roots are `dirs::{config,data}_dir()/app_name()`; operational commands create the `0600` template on first use, and the CalDAV state stays beside `apts`.
 - P3: locale is the first non-empty of `LC_ALL`/`LC_MESSAGES`/`LANG` reduced to `ru` (else `en`); `App` carries the locale, tables live in `src/i18n.rs`, and `-n` keeps the calcurse line format with a translated heading.
+- P4: layout uses fixed 23-cell calendar/left column, configurable `[ui] middle_width` (default 36, clamp 20..=80, shrunk only below left+middle+10), padded note text, focus-only plain calendar frame, and a localized today module with 5-row big digits.

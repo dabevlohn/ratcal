@@ -1,5 +1,6 @@
 pub mod app;
 pub mod apts;
+pub mod bigdigits;
 pub mod caldav;
 pub mod cli;
 pub mod clipboard;
