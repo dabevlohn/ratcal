@@ -80,6 +80,7 @@ define_keys! {
     ChoiceDeleteRecurring => "This item is recurrent. Delete (s)elected occurrence or (a)ll occurrences?", "Повторяющееся событие. Удалить (s) выбранное вхождение или (a) все вхождения?";
     ChoiceDeleteConfirm => "Confirm deletion. Delete (s)elected occurrence? Press (s) to confirm.", "Подтвердите удаление. Удалить (s) выбранное вхождение? Нажмите (s).";
     ChoiceExport => "Export to ICS: (1) one, (m) marked, (a) all?", "Экспорт в ICS: (1) одно, (m) отмеченные, (a) все?";
+    ConfirmBulkDelete => "{} events will be deleted on the server. Continue? (y/n)", "{} событий будет удалено на сервере. Продолжить? (y/n)";
 
     NoEventsToExport => "No events to export", "Нет событий для экспорта";
     NoEventSelected => "No event selected", "Событие не выбрано";
@@ -141,6 +142,7 @@ define_keys! {
     UsageOutput => "output file for -x", "выходной файл для -x";
     UsageNext => "print the next appointment within 24 hours", "показать ближайшее событие в течение 24 часов";
     UsageSync => "synchronize with CalDAV", "синхронизировать с CalDAV";
+    UsageDryRun => "with --sync, print the deletion plan without deleting", "с --sync показать план удаления без удаления";
     UsageHelp => "print this help", "показать эту справку";
     UsageVersion => "print version", "показать версию";
 
@@ -153,6 +155,7 @@ define_keys! {
     CliSelectorsExclusive => "--all, --id and --date are mutually exclusive", "параметры --all, --id и --date взаимоисключающие";
     CliExportNeedsOutput => "export requires -o FILE", "для экспорта нужен -o FILE";
     CliOutputNeedsExport => "-o requires -x", "параметр -o требует -x";
+    CliDryRunNeedsSync => "--dry-run requires --sync", "параметр --dry-run требует --sync";
     CliReadFile => "could not read {}: {}", "не удалось прочитать {}: {}";
 }
 

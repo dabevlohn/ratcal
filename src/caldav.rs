@@ -29,10 +29,18 @@ pub struct RemoteObject {
     pub ics: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeleteOutcome {
+    Deleted,
+    NotFound,
+    PreconditionFailed,
+}
+
 pub trait Remote {
     fn list(&mut self) -> Result<Vec<RemoteMeta>>;
     fn get(&mut self, href: &str) -> Result<RemoteObject>;
     fn put(&mut self, href: &str, ics: &str, if_match: Option<&str>) -> Result<String>;
+    fn delete(&mut self, href: &str, if_match: &str) -> Result<DeleteOutcome>;
     fn href_for_new(&self, uid: &str) -> String;
 }
 
@@ -115,6 +123,17 @@ impl StateStore {
         Some(entry)
     }
 
+    fn remove_uid(&mut self, uid: &str) -> bool {
+        let indices = self.by_uid.get(uid).cloned().unwrap_or_default();
+        let mut removed = false;
+        for index in indices {
+            if self.take_slot(index).is_some() {
+                removed = true;
+            }
+        }
+        removed
+    }
+
     fn replace_at(&mut self, index: usize, entry: StateEntry) {
         let Some(old) = self
             .slots
@@ -159,6 +178,7 @@ impl StateStore {
 pub struct SyncReport {
     pub uploaded: usize,
     pub downloaded: usize,
+    pub deleted: usize,
     pub conflicts: usize,
     pub unchanged: usize,
 }
@@ -166,8 +186,8 @@ pub struct SyncReport {
 impl SyncReport {
     pub fn line(&self) -> String {
         format!(
-            "uploaded: {}, downloaded: {}, conflicts: {}, unchanged: {}",
-            self.uploaded, self.downloaded, self.conflicts, self.unchanged
+            "uploaded: {}, downloaded: {}, deleted: {}, conflicts: {}, unchanged: {}",
+            self.uploaded, self.downloaded, self.deleted, self.conflicts, self.unchanged
         )
     }
 }
@@ -504,6 +524,16 @@ pub fn sync_with_remote_logged(
     state_file: &Path,
     log: &SyncLog,
 ) -> Result<SyncReport> {
+    sync_with_remote_mode(db, remote, state_file, log, false)
+}
+
+pub fn sync_with_remote_mode(
+    db: &mut Db,
+    remote: &mut dyn Remote,
+    state_file: &Path,
+    log: &SyncLog,
+    dry_run: bool,
+) -> Result<SyncReport> {
     log.emit(format_args!(
         "start: local events={}, state file={}",
         db.events().len(),
@@ -538,6 +568,31 @@ pub fn sync_with_remote_logged(
 
     let mut state = StateStore::from_entries(load_state(state_file)?);
     log.emit(format_args!("loaded sync state: {} entries", state.len()));
+    let local_uids: HashSet<String> = locals.iter().map(|l| l.uid.clone()).collect();
+    let deletion_guard = locals.is_empty() && state.len() > 0;
+    let mut pending_deletions: Vec<StateEntry> = Vec::new();
+    if deletion_guard {
+        log.emit(format_args!(
+            "deletion step aborted: local database is empty while sync state has {} entries",
+            state.len()
+        ));
+    } else {
+        let mut seen_uids = HashSet::new();
+        pending_deletions = state
+            .iter()
+            .filter(|entry| !local_uids.contains(&entry.uid))
+            .filter(|entry| seen_uids.insert(entry.uid.clone()))
+            .cloned()
+            .collect();
+    }
+    let deletion_uids: HashSet<String> = pending_deletions
+        .iter()
+        .map(|entry| entry.uid.clone())
+        .collect();
+    let deletion_hrefs: HashSet<String> = pending_deletions
+        .iter()
+        .map(|entry| entry.href.clone())
+        .collect();
     log.emit(format_args!("listing remote calendar"));
     let metas = remote.list()?;
     log.emit(format_args!(
@@ -556,11 +611,16 @@ pub fn sync_with_remote_logged(
         .collect();
     let state_by_href: HashMap<String, StateEntry> =
         state.iter().map(|e| (e.href.clone(), e.clone())).collect();
-    let local_uids: HashSet<String> = locals.iter().map(|l| l.uid.clone()).collect();
 
     let mut fetch_hrefs: Vec<String> = Vec::new();
     for meta in &metas {
         match state_by_href.get(&meta.href) {
+            Some(st) if deletion_uids.contains(&st.uid) => {
+                log.emit(format_args!(
+                    "skip fetch {}: local deletion pending for uid={}",
+                    meta.href, st.uid
+                ));
+            }
             Some(st) => {
                 let local_exists = local_uids.contains(&st.uid);
                 if meta.etag != st.etag || !local_exists {
@@ -819,6 +879,12 @@ pub fn sync_with_remote_logged(
     let mut leftovers: Vec<RemoteParsed> = fetched
         .values()
         .filter(|r| !handled_remote.contains(&r.href))
+        .filter(|r| !deletion_hrefs.contains(&r.href))
+        .filter(|r| {
+            r.uid
+                .as_deref()
+                .is_none_or(|uid| !deletion_uids.contains(uid))
+        })
         .cloned()
         .collect();
     leftovers.sort_by(|a, b| a.href.cmp(&b.href));
@@ -857,6 +923,81 @@ pub fn sync_with_remote_logged(
         log.emit(format_args!("  saved remote event locally with uid={uid}"));
     }
 
+    if !pending_deletions.is_empty() {
+        log.emit(format_args!(
+            "local deletions: {} event(s)",
+            pending_deletions.len()
+        ));
+        for entry in &pending_deletions {
+            log.emit(format_args!(
+                "  delete uid={} href={} ETag={}",
+                entry.uid, entry.href, entry.etag
+            ));
+        }
+        if dry_run {
+            log.emit(format_args!(
+                "dry-run: deletion plan only; no DELETE requests sent"
+            ));
+        } else {
+            for entry in pending_deletions {
+                log.emit(format_args!(
+                    "DELETE {} with If-Match ETag={}",
+                    entry.href, entry.etag
+                ));
+                match remote.delete(&entry.href, &entry.etag)? {
+                    DeleteOutcome::Deleted => {
+                        state.remove_uid(&entry.uid);
+                        report.deleted += 1;
+                        log.emit(format_args!("  deleted {} (uid={})", entry.href, entry.uid));
+                    }
+                    DeleteOutcome::NotFound => {
+                        state.remove_uid(&entry.uid);
+                        report.deleted += 1;
+                        log.emit(format_args!(
+                            "  remote object {} is already gone (404); removed uid={} from state",
+                            entry.href, entry.uid
+                        ));
+                    }
+                    DeleteOutcome::PreconditionFailed => {
+                        log.emit(format_args!(
+                            "  412 precondition failed for {}; restoring remote version",
+                            entry.href
+                        ));
+                        let object = remote.get(&entry.href)?;
+                        if let Some(parsed) = parse_remote(object)? {
+                            let uid = parsed
+                                .uid
+                                .clone()
+                                .filter(|uid| !uid.is_empty())
+                                .unwrap_or_else(|| entry.uid.clone());
+                            let mut event = parsed.event.clone();
+                            event.uid = Some(uid.clone());
+                            ics::add_parsed_event(
+                                db,
+                                ParsedEvent {
+                                    event,
+                                    note: parsed.note.clone(),
+                                },
+                            )?;
+                            upsert_state(&mut state, &entry.href, &parsed.etag, &uid, &parsed.hash);
+                            report.downloaded += 1;
+                            log.emit(format_args!(
+                                "  restored remote event with uid={uid} from {}",
+                                entry.href
+                            ));
+                        } else {
+                            state.remove_uid(&entry.uid);
+                            log.emit(format_args!(
+                                "  remote object {} has no VEVENT; removed uid={} from state",
+                                entry.href, entry.uid
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     save_state(state_file, &state)?;
     log.emit(format_args!("saved sync state: {} entries", state.len()));
     log.emit(format_args!("completed: {}", report.line()));
@@ -869,11 +1010,40 @@ fn state_entries(path: &Path) -> Result<Vec<StateEntry>> {
     load_state(path)
 }
 
+/// Number of events tracked by the sync state that are absent from the local
+/// database and therefore would be deleted remotely on the next sync.
+pub fn pending_local_deletions(db: &Db) -> usize {
+    let Ok(entries) = load_state(&state_path(db)) else {
+        return 0;
+    };
+    if entries.is_empty() {
+        return 0;
+    }
+    if db.events().is_empty() {
+        return 0;
+    }
+    let local_uids: HashSet<String> = db
+        .events()
+        .iter()
+        .filter_map(|event| event.uid.clone())
+        .collect();
+    let mut uids = HashSet::new();
+    entries
+        .into_iter()
+        .filter(|entry| !local_uids.contains(&entry.uid))
+        .filter(|entry| uids.insert(entry.uid.clone()))
+        .count()
+}
+
 pub fn sync_default(db: &mut Db) -> Result<SyncReport> {
     sync_default_logged(db, SyncLog::silent())
 }
 
 pub fn sync_default_logged(db: &mut Db, log: SyncLog) -> Result<SyncReport> {
+    sync_default_mode(db, log, false)
+}
+
+pub fn sync_default_mode(db: &mut Db, log: SyncLog, dry_run: bool) -> Result<SyncReport> {
     log.emit(format_args!("loading configuration"));
     let cfg = crate::config::load_default()?;
     let caldav = cfg.caldav.with_context(|| {
@@ -893,16 +1063,16 @@ pub fn sync_default_logged(db: &mut Db, log: SyncLog) -> Result<SyncReport> {
     let mut remote = HttpRemote::new(&caldav, &password)?.with_log(log.clone());
     let state_file = state_path(db);
     log.emit(format_args!("sync state file: {}", state_file.display()));
-    let report = sync_with_remote_logged(db, &mut remote, &state_file, &log)?;
+    let report = sync_with_remote_mode(db, &mut remote, &state_file, &log, dry_run)?;
     log.emit(format_args!("sync finished: {}", report.line()));
     Ok(report)
 }
 
-pub fn run_cli_sync() -> Result<()> {
+pub fn run_cli_sync(dry_run: bool) -> Result<()> {
     let log = SyncLog::stderr();
     let mut db = Db::open_default()?;
     log.emit(format_args!("database opened: {}", db.path().display()));
-    let report = sync_default_logged(&mut db, log)?;
+    let report = sync_default_mode(&mut db, log, dry_run)?;
     println!("sync completed: {}", report.line());
     Ok(())
 }
@@ -1412,6 +1582,62 @@ impl Remote for HttpRemote {
             .ok_or_else(|| anyhow!("server did not return ETag for PUT {}", redact_url(href)))
     }
 
+    fn delete(&mut self, href: &str, if_match: &str) -> Result<DeleteOutcome> {
+        let url = self.resolve(href)?;
+        let display_url = redact_url(&url);
+        let quoted = format!("\"{}\"", if_match.trim_matches('"'));
+        self.log.emit(format_args!(
+            "HTTP request: DELETE {display_url} (headers: [If-Match: {quoted}])"
+        ));
+        let mut req = self.agent.request("DELETE", &url).set(
+            "User-Agent",
+            &format!("{}/{}", crate::app::app_id(), env!("CARGO_PKG_VERSION")),
+        );
+        if let Some(auth) = &self.auth {
+            req = req.set("Authorization", auth);
+        }
+        req = req.set("If-Match", &quoted);
+        match req.call() {
+            Ok(resp) => {
+                let status = resp.status();
+                let status_text = resp.status_text().to_string();
+                self.log.emit(format_args!(
+                    "HTTP response: DELETE {display_url} -> {status} {status_text}"
+                ));
+                Ok(DeleteOutcome::Deleted)
+            }
+            Err(ureq::Error::Status(code, resp)) => {
+                let status_text = resp.status_text().to_string();
+                self.log.emit(format_args!(
+                    "HTTP response: DELETE {display_url} -> {code} {status_text}"
+                ));
+                match code {
+                    404 => Ok(DeleteOutcome::NotFound),
+                    412 => Ok(DeleteOutcome::PreconditionFailed),
+                    _ => {
+                        let body = resp.into_string().unwrap_or_default();
+                        let first = body.lines().next().unwrap_or("");
+                        let hint = match code {
+                            401 | 403 => " (authentication/authorization failed)",
+                            405 => " (method not allowed for this resource)",
+                            _ => "",
+                        };
+                        bail!(
+                            "CalDAV server replied HTTP {code} {status_text}{hint} for DELETE {display_url}: {first}"
+                        )
+                    }
+                }
+            }
+            Err(ureq::Error::Transport(transport)) => {
+                let transport = redact_url(&transport.to_string());
+                self.log.emit(format_args!(
+                    "HTTP transport error: DELETE {display_url}: {transport}"
+                ));
+                bail!("CalDAV connection error for DELETE {display_url}: {transport}")
+            }
+        }
+    }
+
     fn href_for_new(&self, uid: &str) -> String {
         format!(
             "{}{}.ics",
@@ -1488,6 +1714,7 @@ mod tests {
         list_calls: usize,
         get_calls: usize,
         put_calls: usize,
+        delete_calls: usize,
     }
 
     impl FakeRemote {
@@ -1498,6 +1725,7 @@ mod tests {
                 list_calls: 0,
                 get_calls: 0,
                 put_calls: 0,
+                delete_calls: 0,
             }
         }
 
@@ -1513,6 +1741,7 @@ mod tests {
             self.list_calls = 0;
             self.get_calls = 0;
             self.put_calls = 0;
+            self.delete_calls = 0;
         }
     }
 
@@ -1557,6 +1786,18 @@ mod tests {
                 bail!("HTTP 412 for {href}");
             }
             Ok(self.insert_raw(href, ics))
+        }
+
+        fn delete(&mut self, href: &str, if_match: &str) -> Result<DeleteOutcome> {
+            self.delete_calls += 1;
+            let Some((current, _)) = self.objects.get(href) else {
+                return Ok(DeleteOutcome::NotFound);
+            };
+            if current != if_match {
+                return Ok(DeleteOutcome::PreconditionFailed);
+            }
+            self.objects.remove(href);
+            Ok(DeleteOutcome::Deleted)
         }
 
         fn href_for_new(&self, uid: &str) -> String {
@@ -1845,6 +2086,187 @@ mod tests {
     }
 
     #[test]
+    fn local_deletion_sends_delete_once_and_second_sync_is_noop() {
+        let (apts, state) = temp_dir("delete-once");
+        let mut db = Db::open(&apts).unwrap();
+        db.add(timed("Keep")).unwrap();
+        db.add(timed("Delete me")).unwrap();
+        let mut remote = FakeRemote::new();
+        sync_with_remote(&mut db, &mut remote, &state).unwrap();
+        assert_eq!(remote.objects.len(), 2);
+        let delete_uid = db.events()[1].uid.clone().unwrap();
+        let delete_href = state
+            .exists()
+            .then(|| state_entries(&state).unwrap())
+            .unwrap()
+            .into_iter()
+            .find(|entry| entry.uid == delete_uid)
+            .unwrap()
+            .href;
+        db.remove(1).unwrap();
+
+        remote.reset_counts();
+        let r = sync_with_remote(&mut db, &mut remote, &state).unwrap();
+        assert_eq!(r.deleted, 1);
+        assert_eq!(remote.delete_calls, 1);
+        assert_eq!(remote.objects.len(), 1);
+        assert!(!remote.objects.contains_key(&delete_href));
+        assert_eq!(state_entries(&state).unwrap().len(), 1);
+        assert_eq!(db.events().len(), 1);
+
+        remote.reset_counts();
+        let r2 = sync_with_remote(&mut db, &mut remote, &state).unwrap();
+        assert_eq!(r2.deleted, 0);
+        assert_eq!(remote.delete_calls, 0);
+        assert_eq!(remote.get_calls, 0);
+        assert_eq!(remote.put_calls, 0);
+        assert_eq!(remote.list_calls, 1);
+    }
+
+    #[test]
+    fn delete_412_restores_remote_event_instead_of_deleting() {
+        let (apts, state) = temp_dir("delete-412");
+        let mut db = Db::open(&apts).unwrap();
+        db.add(timed("Keep")).unwrap();
+        db.add(timed("Delete me")).unwrap();
+        let mut remote = FakeRemote::new();
+        sync_with_remote(&mut db, &mut remote, &state).unwrap();
+        let delete_uid = db.events()[1].uid.clone().unwrap();
+        let entry = state_entries(&state)
+            .unwrap()
+            .into_iter()
+            .find(|entry| entry.uid == delete_uid)
+            .unwrap();
+
+        let mut changed = db.events()[1].clone();
+        changed.summary = "Remote wins".into();
+        remote.insert_raw(&entry.href, &ics_for(&changed, None));
+        db.remove(1).unwrap();
+
+        remote.reset_counts();
+        let r = sync_with_remote(&mut db, &mut remote, &state).unwrap();
+        assert_eq!(remote.delete_calls, 1);
+        assert_eq!(r.deleted, 0);
+        assert_eq!(r.downloaded, 1);
+        assert_eq!(db.events().len(), 2);
+        let restored = db
+            .events()
+            .iter()
+            .find(|event| event.uid.as_deref() == Some(delete_uid.as_str()))
+            .unwrap();
+        assert_eq!(restored.summary, "Remote wins");
+        assert!(remote.objects.contains_key(&entry.href));
+        let new_entry = state_entries(&state)
+            .unwrap()
+            .into_iter()
+            .find(|stored| stored.uid == delete_uid)
+            .unwrap();
+        assert_ne!(new_entry.etag, entry.etag);
+    }
+
+    #[test]
+    fn empty_local_db_aborts_deletion_step() {
+        let (apts, state) = temp_dir("delete-empty-guard");
+        let mut db = Db::open(&apts).unwrap();
+        db.add(timed("One")).unwrap();
+        db.add(timed("Two")).unwrap();
+        let mut remote = FakeRemote::new();
+        sync_with_remote(&mut db, &mut remote, &state).unwrap();
+        let empty_apts = temp_dir("delete-empty-guard-db").0;
+        let mut empty = Db::open(&empty_apts).unwrap();
+        remote.reset_counts();
+        let r = sync_with_remote(&mut empty, &mut remote, &state).unwrap();
+        assert_eq!(remote.delete_calls, 0);
+        assert_eq!(r.deleted, 0);
+        assert_eq!(remote.objects.len(), 2);
+        assert_eq!(empty.events().len(), 2);
+    }
+
+    #[test]
+    fn delete_404_removes_uid_and_dry_run_prints_only_plan() {
+        let (apts, state) = temp_dir("delete-dry-run");
+        let mut db = Db::open(&apts).unwrap();
+        db.add(timed("Keep")).unwrap();
+        db.add(timed("Delete me")).unwrap();
+        let mut remote = FakeRemote::new();
+        sync_with_remote(&mut db, &mut remote, &state).unwrap();
+        let deleted_uid = db.events()[1].uid.clone().unwrap();
+        db.remove(1).unwrap();
+
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let sink = lines.clone();
+        let log = SyncLog::custom(move |line| sink.lock().unwrap().push(line.to_string()));
+        remote.reset_counts();
+        let r = sync_with_remote_mode(&mut db, &mut remote, &state, &log, true).unwrap();
+        assert_eq!(r.deleted, 0);
+        assert_eq!(remote.delete_calls, 0);
+        assert_eq!(remote.objects.len(), 2);
+        let lines = lines.lock().unwrap();
+        assert!(lines.iter().any(|l| l.contains("local deletions: 1")));
+        assert!(lines.iter().any(|l| l.contains("delete uid=")));
+        assert!(lines.iter().any(|l| l.contains("dry-run")));
+        drop(lines);
+
+        let gone_entry = state_entries(&state)
+            .unwrap()
+            .into_iter()
+            .find(|entry| entry.uid == deleted_uid)
+            .unwrap();
+        remote.objects.remove(&gone_entry.href);
+        remote.reset_counts();
+        let r = sync_with_remote(&mut db, &mut remote, &state).unwrap();
+        assert_eq!(r.deleted, 1);
+        assert_eq!(remote.delete_calls, 1);
+        assert!(
+            state_entries(&state)
+                .unwrap()
+                .iter()
+                .all(|entry| entry.uid != deleted_uid)
+        );
+    }
+
+    #[test]
+    fn http_delete_uses_if_match_and_maps_statuses() {
+        let server = spawn_mock(vec![
+            (204, "No Content", String::new()),
+            (404, "Not Found", String::new()),
+            (412, "Precondition Failed", String::new()),
+        ]);
+        let cfg = CaldavConfig {
+            url: format!("http://{}/cal/", server.addr),
+            username: "user".into(),
+            password: Some("pass".into()),
+            password_cmd: None,
+            verify_tls: true,
+        };
+        let mut remote = HttpRemote::new(&cfg, "pass").unwrap();
+        assert_eq!(
+            remote.delete("/cal/a.ics", "etag-1").unwrap(),
+            DeleteOutcome::Deleted
+        );
+        assert_eq!(
+            remote.delete("/cal/b.ics", "etag-2").unwrap(),
+            DeleteOutcome::NotFound
+        );
+        assert_eq!(
+            remote.delete("/cal/c.ics", "etag-3").unwrap(),
+            DeleteOutcome::PreconditionFailed
+        );
+        let requests = server.requests.lock().unwrap();
+        assert_eq!(requests.len(), 3);
+        assert!(requests[0].starts_with("DELETE /cal/a.ics HTTP/1.1"));
+        assert!(
+            requests[0]
+                .to_ascii_lowercase()
+                .contains("if-match: \"etag-1\"")
+        );
+        assert!(requests[1].starts_with("DELETE /cal/b.ics HTTP/1.1"));
+        assert!(requests[2].starts_with("DELETE /cal/c.ics HTTP/1.1"));
+        drop(requests);
+        server.join.unwrap().join().unwrap();
+    }
+
+    #[test]
     fn put_error_412_is_reported_and_state_not_saved() {
         let (apts, state) = temp_dir("412");
         let mut db = Db::open(&apts).unwrap();
@@ -1872,6 +2294,9 @@ mod tests {
             }
             fn put(&mut self, _href: &str, _ics: &str, _if_match: Option<&str>) -> Result<String> {
                 bail!("CalDAV server replied HTTP 412 Precondition Failed")
+            }
+            fn delete(&mut self, href: &str, if_match: &str) -> Result<DeleteOutcome> {
+                self.0.delete(href, if_match)
             }
             fn href_for_new(&self, uid: &str) -> String {
                 self.0.href_for_new(uid)
@@ -2303,12 +2728,15 @@ mod tests {
         app.finish_sync(Ok(SyncReport {
             uploaded: 1,
             downloaded: 2,
+            deleted: 5,
             conflicts: 3,
             unchanged: 4,
         }));
         assert_eq!(
             app.message.as_deref(),
-            Some("Синхронизация: uploaded: 1, downloaded: 2, conflicts: 3, unchanged: 4")
+            Some(
+                "Синхронизация: uploaded: 1, downloaded: 2, deleted: 5, conflicts: 3, unchanged: 4"
+            )
         );
         app.handle_key(keystroke);
         assert!(app.take_sync_request());

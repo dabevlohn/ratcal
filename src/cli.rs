@@ -31,7 +31,7 @@ pub enum Command {
     Import { file: PathBuf },
     Export { select: ExportSelect, out: PathBuf },
     Next,
-    Sync,
+    Sync { dry_run: bool },
 }
 
 pub fn usage() -> String {
@@ -105,6 +105,7 @@ pub fn parse_args(args: &[String]) -> Result<Command> {
     let mut dates = Vec::new();
     let mut next_flag = false;
     let mut sync_flag = false;
+    let mut dry_run = false;
     let mut help = false;
     let mut version = false;
     let mut i = 0usize;
@@ -115,6 +116,7 @@ pub fn parse_args(args: &[String]) -> Result<Command> {
             "-v" | "--version" => version = true,
             "-n" | "--next" => next_flag = true,
             "--sync" => sync_flag = true,
+            "--dry-run" => dry_run = true,
             "-i" | "--import" => {
                 i += 1;
                 let Some(v) = args.get(i) else {
@@ -204,11 +206,14 @@ pub fn parse_args(args: &[String]) -> Result<Command> {
     if out.is_some() {
         bail!("{}", t(Key::CliOutputNeedsExport));
     }
+    if dry_run && !sync_flag {
+        bail!("{}", t(Key::CliDryRunNeedsSync));
+    }
     if next_flag {
         return Ok(Command::Next);
     }
     if sync_flag {
-        return Ok(Command::Sync);
+        return Ok(Command::Sync { dry_run });
     }
     Ok(Command::Tui)
 }
@@ -286,7 +291,7 @@ pub fn run_command(command: Command) -> Result<()> {
             );
             Ok(())
         }
-        Command::Sync => crate::caldav::run_cli_sync(),
+        Command::Sync { dry_run } => crate::caldav::run_cli_sync(dry_run),
     }
 }
 

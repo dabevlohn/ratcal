@@ -123,6 +123,8 @@ pub enum ChoiceAction {
     ExportOne,
     ExportMarked,
     ExportAll,
+    SyncConfirm,
+    SyncCancel,
 }
 
 #[derive(Debug, Clone)]
@@ -429,7 +431,20 @@ impl App {
                 return;
             }
             KeyCode::Char('s') | KeyCode::Char('S') if !ctrl => {
-                self.sync_requested = true;
+                let pending = crate::caldav::pending_local_deletions(&self.db);
+                if pending > 5 {
+                    let message =
+                        i18n::trf(self.locale, Key::ConfirmBulkDelete, &[&pending.to_string()]);
+                    self.mode = Mode::Choice(ChoiceState {
+                        message,
+                        options: vec![
+                            ('y', ChoiceAction::SyncConfirm),
+                            ('n', ChoiceAction::SyncCancel),
+                        ],
+                    });
+                } else {
+                    self.sync_requested = true;
+                }
                 return;
             }
             _ => {}
@@ -1301,6 +1316,10 @@ impl App {
                 self.selected_occ = None;
                 self.refresh_after_mutation(None);
             }
+            ChoiceAction::SyncConfirm => {
+                self.sync_requested = true;
+            }
+            ChoiceAction::SyncCancel => {}
         }
     }
 
@@ -2247,6 +2266,36 @@ mod tests {
 
         let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         visit(&source, &concat!("r", "cal"));
+    }
+
+    #[test]
+    fn bulk_deletion_asks_one_confirmation_in_ui() {
+        let (mut app, path) = test_app("bulk-delete");
+        let mut keep = Event::all_day(date(2026, 12, 24), 1, "Keep");
+        keep.uid = Some("keep-uid".into());
+        app.db.add(keep).unwrap();
+        let mut state = String::new();
+        for index in 1..=6 {
+            state.push_str(&format!(
+                "[[entries]]\nhref = \"/u{index}.ics\"\netag = \"e{index}\"\nuid = \"u{index}\"\ncontent_hash = \"h\"\nlast_synced = \"\"\n\n"
+            ));
+        }
+        std::fs::write(crate::caldav::state_path(&app.db), state).unwrap();
+
+        press(&mut app, KeyCode::Char('s'));
+        assert!(!app.take_sync_request());
+        let Mode::Choice(choice) = &app.mode else {
+            panic!("confirmation choice expected");
+        };
+        assert!(choice.message.contains('6'));
+        assert!(choice.message.contains("удалено"));
+        ch(&mut app, 'n');
+        assert!(!app.take_sync_request());
+        press(&mut app, KeyCode::Char('s'));
+        ch(&mut app, 'y');
+        assert!(app.take_sync_request());
+
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[test]
