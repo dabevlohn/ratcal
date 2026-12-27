@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ratcal — a calcurse clone for the terminal, with CalDAV sync</title>
+<meta name="description" content="ratcal is a calcurse clone in Rust and ratatui: a month calendar, events and notes, .ics import/export and manual CalDAV sync in one binary.">
+<style>
+:root{--bg:#0b0b0b;--fg:#c8c8c8;--dim:#8a8a8a;--line:#4a4a4a}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.6 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+main{max-width:920px;margin:0 auto;padding:40px 20px 80px}
+a{color:var(--fg)} a:hover{background:var(--fg);color:var(--bg)}
+h1{font-size:44px;margin:0 0 4px;letter-spacing:2px}
+h2{font-size:16px;margin:48px 0 12px;text-transform:uppercase;letter-spacing:2px;border-bottom:1px solid var(--line);padding-bottom:6px}
+.tag{color:var(--dim);margin:0 0 20px}
+nav{display:flex;gap:18px;flex-wrap:wrap;margin:18px 0 28px}
+.box{border:1px solid var(--line);padding:12px 16px;overflow-x:auto}
+pre{margin:0;white-space:pre}
+.term{display:grid;grid-template-columns:auto 36ch 1fr;gap:0;border:1px solid var(--line);min-height:330px;overflow-x:auto}
+.term>div{padding:10px 12px;border-right:1px solid var(--line)}
+.term>div:last-child{border-right:0}
+.sel{border:1px solid var(--fg);padding:2px 6px;margin:4px 0;display:block}
+.focus{outline:1px solid var(--fg);outline-offset:-4px}
+.big{font-size:12px;line-height:1.05}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:14px}
+.grid .box h3{margin:0 0 6px;font-size:15px}
+.grid .box p{margin:0;color:var(--dim)}
+table{border-collapse:collapse;width:100%} td{border-bottom:1px solid var(--line);padding:5px 8px;vertical-align:top}
+td:first-child{white-space:nowrap;width:1%}
+footer{margin-top:60px;color:var(--dim);border-top:1px solid var(--line);padding-top:14px}
+@media(max-width:760px){.term{grid-template-columns:1fr}.term>div{border-right:0;border-bottom:1px solid var(--line)}}
+</style></head><body><main>
+
+<h1>ratcal</h1>
+<p class="tag">A calcurse clone with a proper month calendar and CalDAV sync, in one Rust binary.</p>
+<nav>
+<a href="https://github.com/dabevlohn/ratcal">GitHub</a>
+<a href="#install">Install</a>
+<a href="#features">Features</a>
+<a href="#keys">Keys</a>
+<a href="#config">Config</a>
+<a href="#sync">CalDAV</a>
+</nav>
+
+<div class="box"><pre>$ cargo install --git https://github.com/dabevlohn/ratcal
+$ ratcal</pre></div>
+
+<h2>Screenshot (mockup)</h2>
+<div class="term" aria-label="ratcal terminal mockup">
+<div class="focus"><pre>   December 2026
+    49 50 51 52 53   wk
+Mo      7 14 21 28
+Tu   1  8 15 22 29
+We   2  9 16 23 30
+Th   3 10 17 24 31
+Fr   4 11 18 25   
+  ────────────────
+Sa   5 12 19 26   
+Su   6 13 20 <b>27</b>   </pre>
+<pre class="big">
+ ___  ____
+|__ \|__  |
+ __) |  / /
+/ __/  / /
+|____|/_/
+</pre><pre>today 27 December 2026
+events: 2</pre></div>
+<div><pre>Sun 27 December
+</pre><span class="sel">10:00 - 11:30  Sprint review</span>
+<span class="sel">19:00 - 20:00  Riding lesson</span>
+<pre>
+Mon 28 December
+  09:00 - 09:30  Standup
+Tue 29 December
+  (no events)</pre></div>
+<div><pre>Sprint review
+
+Agenda: demo of the
+CalDAV sync and the
+.ics export.
+
+(note, edited with $EDITOR)</pre></div>
+</div>
+
+<h2 id="features">Features</h2>
+<div class="grid">
+<div class="box"><h3>Month calendar, ncal style</h3><p>Days run top to bottom, weeks start on Monday, and weekends are split from workdays by a thin line.</p></div>
+<div class="box"><h3>Calcurse workflow</h3><p>Add, edit and delete events with the keys you know. Notes are edited in $EDITOR.</p></div>
+<div class="box"><h3>.ics import and export</h3><p>Import files, export one, several or all events. Recurrence, notes, UIDs and LAST-MODIFIED survive round trips.</p></div>
+<div class="box"><h3>Manual CalDAV sync</h3><p>Sync runs only when you ask. Conflicts resolve by LAST-MODIFIED and identical events are not duplicated.</p></div>
+<div class="box"><h3>ratcal -n</h3><p>Prints the next appointment within 24 hours, ready for your status bar or shell prompt.</p></div>
+<div class="box"><h3>Keyboard and mouse</h3><p>Navigate with hjkl or arrows. Clicks and the mouse wheel work too.</p></div>
+<div class="box"><h3>Plain look, two languages</h3><p>Dark background, light-gray text and lines. The UI language follows your terminal locale (English or Russian).</p></div>
+<div class="box"><h3>One binary</h3><p>No separate sync script. Data and config directories follow the executable name.</p></div>
+</div>
+
+<h2 id="install">Install</h2>
+<div class="box"><pre>cargo install --git https://github.com/dabevlohn/ratcal
+# or build from source
+git clone https://github.com/dabevlohn/ratcal.git
+cd ratcal &amp;&amp; cargo build --release</pre></div>
+
+<h2>Usage</h2>
+<div class="box"><pre>ratcal                 # TUI
+ratcal -i FILE.ics     # import
+ratcal -x [--all|--id ID...|--date YYYY-MM-DD...] -o FILE.ics
+ratcal -n | --next     # next appointment within 24 hours
+ratcal --sync [--dry-run]
+ratcal -h | --help
+ratcal -v | --version</pre></div>
+
+<h2 id="keys">Keys</h2>
+<table>
+<tr><td>Tab</td><td>Switch calendar / events / note. q quits.</td></tr>
+<tr><td>Calendar</td><td>hjkl or arrows, t/T day, w/W week, m/M month, y/Y year, Ctrl+G today</td></tr>
+<tr><td>Events</td><td>a add, e edit, d delete, v or Enter view note, n edit note, Space mark, i import, x export, s sync</td></tr>
+<tr><td>Forms</td><td>Enter confirm, Esc cancel, Ctrl+U/K/W edit the line</td></tr>
+</table>
+
+<h2 id="config">Configuration</h2>
+<div class="box"><pre># ~/.config/ratcal/config.toml  (created with mode 0600)
+[ui]
+middle_width = 36
+
+[caldav]
+url = "https://example.com/dav/calendar/"
+username = "user"
+password = "secret"          # or password_cmd = "pass show caldav"
+verify_tls = true</pre></div>
+
+<h2 id="sync">CalDAV sync</h2>
+<p>Sync is manual and never runs in the background. Run <code>ratcal --sync --dry-run</code> to see the plan first. Deleting an event locally sends a <code>DELETE</code> with <code>If-Match</code>. If the remote copy changed, the remote version is restored instead. The TUI asks for confirmation before deleting more than 5 events.</p>
+
+<footer>ratcal · Rust + ratatui · <a href="https://github.com/dabevlohn/ratcal">github.com/dabevlohn/ratcal</a></footer>
+</main></body></html>
