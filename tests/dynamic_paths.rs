@@ -23,7 +23,13 @@ fn copied_binary(root: &Path, name: &str) -> PathBuf {
     let dir = root.join("bin");
     fs::create_dir_all(&dir).unwrap();
     let target = dir.join(name);
-    fs::copy(env!("CARGO_BIN_EXE_carcurse-ng"), &target).unwrap();
+    let current = std::env::current_exe().unwrap();
+    let binary = current
+        .ancestors()
+        .map(|dir| dir.join(env!("CARGO_PKG_NAME")))
+        .find(|candidate| candidate.is_file())
+        .unwrap();
+    fs::copy(binary, &target).unwrap();
     target
 }
 

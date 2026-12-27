@@ -1,12 +1,12 @@
 [package]
-name = "carcurse-ng"
+name = "ratcal"
 version = "0.1.8"
 edition = "2024"
 license = "MIT"
-repository = "https://github.com/dabevlohn/calcurse-ng"
-description = "Calcurse with suitable calendar view and CalDAV synchronization in one binary"
+repository = "https://github.com/dabevlohn/ratcal"
+description = "ratcal is calcurse clone with suitable calendar view and CalDAV synchronization in one binary"
 readme = "README.md"
-keywords = ["calcurse", "calendar", "caldav", "tui"]
+keywords = ["calcurse", "calendar", "caldav", "tui", "ratcal"]
 
 [dependencies]
 anyhow = "1.0.105"
