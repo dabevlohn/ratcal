@@ -59,7 +59,7 @@ define_keys! {
     NoteTitle => "Note", "Заметка";
     NotifyLabel => "Notify", "Напоминание";
     HintCalendar => "q Quit Tab Events a Add ^G Today hjkl Move s Sync", "q Выход Tab События a Добавить ^G Сегодня hjkl Ход s Синх.";
-    HintEvents => "q Quit Tab Cal. a Add e Edit d Del n Note v View Space Mark i Imp. x Exp. s Sync ↑↓", "q Выход Tab Кал. a Доб. e Изм. d Удал. n Зам. v Вид Space Метка i Имп. x Эксп. s Синх. ↑↓";
+    HintEvents => "q Quit Tab Cal. a Add e Edit d Del n Note ! Notify v View Space Mark i Imp. x Exp. s Sync ↑↓", "q Выход Tab Кал. a Доб. e Изм. d Удал. n Зам. ! Напомн. v Вид Space Метка i Имп. x Эксп. s Синх. ↑↓";
     CloseHint => "Esc/q Close", "Esc/q Закрыть";
     TerminalTooSmall => "Terminal is too small: minimum {}x{}. Esc/q to quit.", "Терминал слишком мал: нужно минимум {}x{}. Esc/q — выход.";
     NextAppointment => "next appointment:\n", "Следующее мероприятие:\n";
@@ -72,6 +72,7 @@ define_keys! {
     PromptEditStart => "Enter start date [YYYY-MM-DD] and/or time ([hh:mm] or [hhmm]):", "Введите дату [ГГГГ-ММ-ДД] и/или время ([чч:мм] или [ччмм]):";
     PromptEditEnd => "Enter end date (and/or time) or duration ('?' for input formats):", "Введите дату окончания (и/или время) или длительность ('?' — форматы ввода):";
     PromptEditEndHelp => "Date: YYYY-MM-DD (and/or time), year or month may be omitted. Time: hh:mm (hh: or :mm) or hhmm. Duration: +mm, +hh:mm, +??d??h??m.", "Дата: ГГГГ-ММ-ДД (и/или время), год или месяц можно опустить. Время: чч:мм (чч: или :мм) или ччмм. Длительность: +мм, +чч:мм, +??д??ч??м.";
+    PromptNotify => "Notify before (hh:mm):", "Напомнить за (чч:мм):";
     PromptImportPath => "Import from ICS (file path):", "Импорт из ICS (путь к файлу):";
     PromptExportOne => "Export to ICS (file path):", "Экспорт в ICS (путь к файлу):";
     PromptExportMarked => "Export marked events to ICS (file path):", "Экспорт отмеченных в ICS (путь к файлу):";

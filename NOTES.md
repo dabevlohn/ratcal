@@ -35,3 +35,4 @@
 - N0: the note box title style is shared via `title_line`; the bottom-right `app_name()` footer is omitted when its display width exceeds the box interior.
 - N1: the first note line is a notification only when `!<value>` parses through the shared duration parser; a notification-only note is stored as one line without a trailing newline.
 - N0: the note column minimum is 21 cells so the right block (and its footer title) is visible at 80 columns.
+- N2: `!` opens a prefilled duration prompt only in events focus with the note column visible; empty input removes the notification line, and both note and event metadata are saved so the worker sees the change.
