@@ -356,6 +356,50 @@ pub fn wrap_note(text: &str, width: usize) -> WrappedNote {
     WrappedNote { lines }
 }
 
+/// Wrap a note for display, including the rendered notification label and
+/// rule when present. Body glyphs keep source byte offsets into `source`;
+/// header glyphs map to the start of the body so they never enter a copy.
+pub fn wrap_display_note(source: &str, width: usize, locale: Locale) -> WrappedNote {
+    let parts = crate::note::parse_note(source);
+    if parts.notify.is_none() {
+        return wrap_note(source, width);
+    }
+    let width = width.max(1);
+    let header = if locale == i18n::current() {
+        crate::note::render_note(&parts, width)
+    } else {
+        crate::note::render_note_for(&parts, width, locale)
+    };
+    let body_start = source.len().saturating_sub(parts.body.len());
+    let mut lines = Vec::new();
+    for header_line in header.lines.iter().take(2) {
+        let text: String = header_line
+            .spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect();
+        for mut line in wrap_note(&text, width).lines {
+            line.source_start = body_start;
+            for glyph in &mut line.glyphs {
+                glyph.source_start = body_start;
+                glyph.source_end = body_start;
+            }
+            lines.push(line);
+        }
+    }
+    if !parts.body.is_empty() {
+        for mut line in wrap_note(&parts.body, width).lines {
+            line.source_start += body_start;
+            for glyph in &mut line.glyphs {
+                glyph.source_start += body_start;
+                glyph.source_end += body_start;
+            }
+            lines.push(line);
+        }
+    }
+    WrappedNote { lines }
+}
+
 pub fn note_anchor_at(wrapped: &WrappedNote, row: usize, col: usize) -> Option<NoteAnchor> {
     let line = wrapped.lines.get(row)?;
     if line.glyphs.is_empty() {
@@ -1156,6 +1200,7 @@ fn render_note_box(
     scroll: usize,
     selection: Option<NoteSelection>,
     bottom_title: Option<&str>,
+    locale: Locale,
 ) {
     if area.width == 0 || area.height == 0 {
         return;
@@ -1173,7 +1218,7 @@ fn render_note_box(
     }
     let inner = note_inner(area);
     let lines: Vec<Line<'static>> = if inner.width > 0 && inner.height > 0 {
-        let wrapped = wrap_note(note, inner.width as usize);
+        let wrapped = wrap_display_note(note, inner.width as usize, locale);
         let max_scroll = wrapped.lines.len().saturating_sub(inner.height as usize);
         let scroll = scroll.min(max_scroll);
         let range = selection.map(|selection| selection.range());
@@ -1213,10 +1258,11 @@ fn render_note_panel(frame: &mut Frame, app: &App, layout: UiLayout) {
         app.note_scroll,
         app.note_selection,
         Some(&app_name),
+        app.locale,
     );
 }
 
-fn render_view(frame: &mut Frame, view: &crate::app::ViewState, area: Rect) {
+fn render_view(frame: &mut Frame, view: &crate::app::ViewState, area: Rect, locale: Locale) {
     let width = (area.width.saturating_mul(3) / 4)
         .max(40)
         .min(area.width.saturating_sub(2));
@@ -1230,7 +1276,7 @@ fn render_view(frame: &mut Frame, view: &crate::app::ViewState, area: Rect) {
         height,
     };
     frame.render_widget(Clear, popup);
-    render_note_box(frame, popup, &view.title, &view.note, 0, None, None);
+    render_note_box(frame, popup, &view.title, &view.note, 0, None, None, locale);
 }
 
 pub fn render(frame: &mut Frame, app: &App) {
@@ -1261,7 +1307,7 @@ pub fn render(frame: &mut Frame, app: &App) {
     render_note_panel(frame, app, layout);
     render_bottom(frame, app, layout.hint);
     if let Mode::View(view) = &app.mode {
-        render_view(frame, view, area);
+        render_view(frame, view, area, app.locale);
     }
 }
 
@@ -1666,6 +1712,79 @@ mod tests {
     }
 
     #[test]
+    fn notified_note_renders_label_rule_and_body_in_panel_and_popup() {
+        let (mut app, path) = test_app("notify-display");
+        let mut event = crate::model::Event::all_day(date(2026, 12, 24), 1, "Событие");
+        event.description = Some("1".into());
+        app.db.add(event).unwrap();
+        let notes = path.parent().unwrap().join("notes");
+        std::fs::create_dir_all(&notes).unwrap();
+        std::fs::write(notes.join("1"), "!00:15\nПервая строка\nВторая строка").unwrap();
+        app.set_screen(100, 24);
+        app.set_selected_day(date(2026, 12, 24));
+        app.focus = Focus::Events;
+
+        let panel = buffer_text(&render_to_buffer(&app, 100, 24));
+        for needle in [
+            "Напоминание: 00:15",
+            "────────────────",
+            "Первая строка",
+            "Вторая строка",
+        ] {
+            assert!(panel.contains(needle), "missing {needle:?} in\n{panel}");
+        }
+        let label_at = panel.find("Напоминание: 00:15").unwrap();
+        let rule_at = label_at + panel[label_at..].find("────────────────").unwrap();
+        let body_at = label_at + panel[label_at..].find("Первая строка").unwrap();
+        assert!(label_at < rule_at && rule_at < body_at, "{panel}");
+
+        app.handle_key(crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Enter,
+            crossterm::event::KeyModifiers::NONE,
+        ));
+        let popup = buffer_text(&render_to_buffer(&app, 100, 24));
+        for needle in [
+            "Напоминание: 00:15",
+            "────────────────",
+            "Первая строка",
+            "Вторая строка",
+        ] {
+            assert!(
+                popup.contains(needle),
+                "missing {needle:?} in popup\n{popup}"
+            );
+        }
+        let label_at = popup.find("Напоминание: 00:15").unwrap();
+        let rule_at = label_at + popup[label_at..].find("────────────────").unwrap();
+        let body_at = label_at + popup[label_at..].find("Первая строка").unwrap();
+        assert!(label_at < rule_at && rule_at < body_at, "{popup}");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn notified_note_selection_maps_to_body_source_only() {
+        let source = "!00:15\nBody text";
+        let wrapped = wrap_display_note(source, 20, Locale::En);
+        let texts: Vec<String> = wrapped
+            .lines
+            .iter()
+            .map(|line| line.glyphs.iter().map(|g| g.text.as_str()).collect())
+            .collect();
+        assert_eq!(texts[0], "Notify: 00:15");
+        assert_eq!(texts[1], "────────────────────");
+        assert_eq!(texts[2], "Body text");
+        let start = note_anchor_at(&wrapped, 2, 0).unwrap();
+        let end = note_anchor_at(&wrapped, 2, 3).unwrap();
+        let selection = NoteSelection {
+            anchor: start,
+            cursor: end,
+        };
+        assert_eq!(selection.text(source), "Body");
+        let header = note_anchor_at(&wrapped, 0, 2).unwrap();
+        assert_eq!((header.start, header.end), (7, 7));
+    }
+
+    #[test]
     fn note_box_bottom_title_uses_title_style_and_drops_when_narrow() {
         let render_bottom = |width: u16, height: u16, bottom: Option<&str>| {
             let backend = TestBackend::new(width, height);
@@ -1680,6 +1799,7 @@ mod tests {
                         0,
                         None,
                         bottom,
+                        Locale::En,
                     );
                 })
                 .unwrap();

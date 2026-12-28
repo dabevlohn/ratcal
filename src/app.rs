@@ -1439,7 +1439,11 @@ impl App {
                 if lay.note.width > 0 && contains(lay.note, mouse.column, mouse.row) {
                     let inner = ui::note_inner(lay.note);
                     if inner.width > 0 && inner.height > 0 {
-                        let wrapped = ui::wrap_note(&self.note_text, inner.width as usize);
+                        let wrapped = ui::wrap_display_note(
+                            &self.note_text,
+                            inner.width as usize,
+                            self.locale,
+                        );
                         let max_scroll = wrapped.lines.len().saturating_sub(inner.height as usize);
                         let current = self.note_scroll.min(max_scroll);
                         self.note_scroll = if mouse.kind == MouseEventKind::ScrollDown {
@@ -1471,7 +1475,8 @@ impl App {
                 if inner.width == 0 || inner.height == 0 {
                     return;
                 }
-                let wrapped = ui::wrap_note(&self.note_text, inner.width as usize);
+                let wrapped =
+                    ui::wrap_display_note(&self.note_text, inner.width as usize, self.locale);
                 let max_scroll = wrapped.lines.len().saturating_sub(inner.height as usize);
                 let scroll = self.note_scroll.min(max_scroll);
                 let row = if mouse.row < inner.y {
@@ -1507,7 +1512,11 @@ impl App {
                         && inner.height > 0
                         && contains(inner, mouse.column, mouse.row)
                     {
-                        let wrapped = ui::wrap_note(&self.note_text, inner.width as usize);
+                        let wrapped = ui::wrap_display_note(
+                            &self.note_text,
+                            inner.width as usize,
+                            self.locale,
+                        );
                         let max_scroll = wrapped.lines.len().saturating_sub(inner.height as usize);
                         let scroll = self.note_scroll.min(max_scroll);
                         let row = scroll + (mouse.row - inner.y) as usize;

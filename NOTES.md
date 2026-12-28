@@ -36,3 +36,4 @@
 - N1: the first note line is a notification only when `!<value>` parses through the shared duration parser; a notification-only note is stored as one line without a trailing newline.
 - N0: the note column minimum is 21 cells so the right block (and its footer title) is visible at 80 columns.
 - N2: `!` opens a prefilled duration prompt only in events focus with the note column visible; empty input removes the notification line, and both note and event metadata are saved so the worker sees the change.
+- N3: note display is built once by `wrap_display_note`, which takes the notification header/rule from `render_note` and then wraps the body; mouse selection and scrolling use the same wrapped lines, so only body text is selectable.
