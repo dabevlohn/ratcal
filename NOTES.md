@@ -37,3 +37,4 @@
 - N0: the note column minimum is 21 cells so the right block (and its footer title) is visible at 80 columns.
 - N2: `!` opens a prefilled duration prompt only in events focus with the note column visible; empty input removes the notification line, and both note and event metadata are saved so the worker sees the change.
 - N3: note display is built once by `wrap_display_note`, which takes the notification header/rule from `render_note` and then wraps the body; mouse selection and scrolling use the same wrapped lines, so only body text is selectable.
+- N4: `[notify] command` defaults to empty (disabled); like calcurse's `notification.command`, the string is a raw shell command run via `sh -c` with stdio redirected and no appointment placeholder substitution, so the first-run template shows a fixed `notify-send` example.
