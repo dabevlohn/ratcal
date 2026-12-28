@@ -613,15 +613,12 @@ mod tests {
         let notes = dir.join("notes");
         let mut first = sample_event();
         let mut second = Event::all_day(NaiveDate::from_ymd_opt(2026, 12, 25).unwrap(), 2, "Два");
-        let first_id = save_note(&notes, &mut first, b"!00:15").unwrap();
-        let second_id = save_note(&notes, &mut second, b"!00:30").unwrap();
+        let first_id = save_note(&notes, &mut first, b"!15m").unwrap();
+        let second_id = save_note(&notes, &mut second, b"!30m").unwrap();
         assert_ne!(first_id, second_id);
         assert!(uuid_v4_shape(&first_id) && uuid_v4_shape(&second_id));
-        assert_eq!(fs::read_to_string(notes.join(&first_id)).unwrap(), "!00:15");
-        assert_eq!(
-            fs::read_to_string(notes.join(&second_id)).unwrap(),
-            "!00:30"
-        );
+        assert_eq!(fs::read_to_string(notes.join(&first_id)).unwrap(), "!15m");
+        assert_eq!(fs::read_to_string(notes.join(&second_id)).unwrap(), "!30m");
         let _ = fs::remove_dir_all(&dir);
     }
 

@@ -2,7 +2,7 @@ use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span, Text};
 
 use crate::i18n::{self, Key, Locale};
-use crate::input::parse_duration;
+use crate::notify_time::{format_offset, parse_offset};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct NoteParts {
@@ -11,24 +11,18 @@ pub struct NoteParts {
 }
 
 /// Split a note into its optional notification first line and the remaining
-/// body. The first line is a notification only when the shared duration
-/// parser accepts its value after `!`.
+/// body. The first line is a notification only when `parse_offset` accepts
+/// its value after `!`; the stored notification value is canonicalized.
 pub fn parse_note(text: &str) -> NoteParts {
-    parse_note_with(text, parse_duration)
-}
-
-/// Parse using a caller-supplied duration parser (the worker tests inject a
-/// seconds-capable parser; production always uses `parse_note`).
-pub fn parse_note_with(text: &str, parse: fn(&str) -> Option<i64>) -> NoteParts {
     let (first, rest) = match text.split_once('\n') {
         Some((first, rest)) => (first.trim_end_matches('\r'), Some(rest)),
         None => (text.trim_end_matches('\r'), None),
     };
     if let Some(value) = first.strip_prefix('!')
-        && parse(value).is_some()
+        && let Ok(offset) = parse_offset(value)
     {
         return NoteParts {
-            notify: Some(value.to_string()),
+            notify: Some(format_offset(offset)),
             body: rest.unwrap_or("").to_string(),
         };
     }
@@ -99,8 +93,8 @@ mod tests {
     fn parse_and_build_roundtrip_four_cases() {
         let cases = [
             (parts(None, ""), ""),
-            (parts(Some("00:15"), ""), "!00:15"),
-            (parts(Some("00:15"), "Body\nsecond"), "!00:15\nBody\nsecond"),
+            (parts(Some("15m"), ""), "!15m"),
+            (parts(Some("15m"), "Body\nsecond"), "!15m\nBody\nsecond"),
             (parts(None, "!not-a-time\nBody"), "!not-a-time\nBody"),
         ];
         for (expected, text) in cases {
@@ -108,9 +102,14 @@ mod tests {
             assert_eq!(parsed, expected, "parse {text:?}");
             assert_eq!(build_note(&parsed), text, "build {text:?}");
         }
-        let invalid = parse_note("!tomorrow\nBody");
-        assert_eq!(invalid.notify, None);
-        assert_eq!(invalid.body, "!tomorrow\nBody");
+        let normalized = parse_note("!01h05m\nBody");
+        assert_eq!(normalized.notify.as_deref(), Some("1h5m"));
+        assert_eq!(build_note(&normalized), "!1h5m\nBody");
+        for invalid in ["!tomorrow\nBody", "!00:15\nBody"] {
+            let parsed = parse_note(invalid);
+            assert_eq!(parsed.notify, None);
+            assert_eq!(parsed.body, invalid);
+        }
     }
 
     #[test]
@@ -129,14 +128,14 @@ mod tests {
 
     #[test]
     fn render_with_notification_adds_label_rule_and_body() {
-        let text = render_note_for(&parts(Some("00:15"), "Body"), 7, Locale::En);
+        let text = render_note_for(&parts(Some("15m"), "Body"), 7, Locale::En);
         let lines: Vec<String> = text.lines.iter().map(|line| line.to_string()).collect();
-        assert_eq!(lines, ["Notify: 00:15", "───────", "Body"]);
+        assert_eq!(lines, ["Notify: 15m", "───────", "Body"]);
         assert_eq!(text.lines[1].spans[0].style.fg, Some(Color::Gray));
 
-        let ru = render_note_for(&parts(Some("00:15"), "Body"), 7, Locale::Ru);
+        let ru = render_note_for(&parts(Some("15m"), "Body"), 7, Locale::Ru);
         let ru_lines: Vec<String> = ru.lines.iter().map(|line| line.to_string()).collect();
-        assert_eq!(ru_lines[0], "Напоминание: 00:15");
+        assert_eq!(ru_lines[0], "Напоминание: 15m");
         assert!(ru_lines[1].chars().all(|c| c == '─'));
     }
 

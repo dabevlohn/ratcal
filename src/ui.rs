@@ -1718,7 +1718,7 @@ mod tests {
         crate::notes::save_note(
             &crate::notes::notes_dir(&path),
             &mut event,
-            "!00:15\nПервая строка\nВторая строка".as_bytes(),
+            "!15m\nПервая строка\nВторая строка".as_bytes(),
         )
         .unwrap();
         app.db.add(event).unwrap();
@@ -1728,14 +1728,14 @@ mod tests {
 
         let panel = buffer_text(&render_to_buffer(&app, 100, 24));
         for needle in [
-            "Напоминание: 00:15",
+            "Напоминание: 15m",
             "────────────────",
             "Первая строка",
             "Вторая строка",
         ] {
             assert!(panel.contains(needle), "missing {needle:?} in\n{panel}");
         }
-        let label_at = panel.find("Напоминание: 00:15").unwrap();
+        let label_at = panel.find("Напоминание: 15m").unwrap();
         let rule_at = label_at + panel[label_at..].find("────────────────").unwrap();
         let body_at = label_at + panel[label_at..].find("Первая строка").unwrap();
         assert!(label_at < rule_at && rule_at < body_at, "{panel}");
@@ -1746,7 +1746,7 @@ mod tests {
         ));
         let popup = buffer_text(&render_to_buffer(&app, 100, 24));
         for needle in [
-            "Напоминание: 00:15",
+            "Напоминание: 15m",
             "────────────────",
             "Первая строка",
             "Вторая строка",
@@ -1756,7 +1756,7 @@ mod tests {
                 "missing {needle:?} in popup\n{popup}"
             );
         }
-        let label_at = popup.find("Напоминание: 00:15").unwrap();
+        let label_at = popup.find("Напоминание: 15m").unwrap();
         let rule_at = label_at + popup[label_at..].find("────────────────").unwrap();
         let body_at = label_at + popup[label_at..].find("Первая строка").unwrap();
         assert!(label_at < rule_at && rule_at < body_at, "{popup}");
@@ -1765,14 +1765,14 @@ mod tests {
 
     #[test]
     fn notified_note_selection_maps_to_body_source_only() {
-        let source = "!00:15\nBody text";
+        let source = "!15m\nBody text";
         let wrapped = wrap_display_note(source, 20, Locale::En);
         let texts: Vec<String> = wrapped
             .lines
             .iter()
             .map(|line| line.glyphs.iter().map(|g| g.text.as_str()).collect())
             .collect();
-        assert_eq!(texts[0], "Notify: 00:15");
+        assert_eq!(texts[0], "Notify: 15m");
         assert_eq!(texts[1], "────────────────────");
         assert_eq!(texts[2], "Body text");
         let start = note_anchor_at(&wrapped, 2, 0).unwrap();
@@ -1783,7 +1783,8 @@ mod tests {
         };
         assert_eq!(selection.text(source), "Body");
         let header = note_anchor_at(&wrapped, 0, 2).unwrap();
-        assert_eq!((header.start, header.end), (7, 7));
+        let body_start = source.find("Body").unwrap();
+        assert_eq!((header.start, header.end), (body_start, body_start));
     }
 
     #[test]

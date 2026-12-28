@@ -72,7 +72,7 @@ define_keys! {
     PromptEditStart => "Enter start date [YYYY-MM-DD] and/or time ([hh:mm] or [hhmm]):", "Введите дату [ГГГГ-ММ-ДД] и/или время ([чч:мм] или [ччмм]):";
     PromptEditEnd => "Enter end date (and/or time) or duration ('?' for input formats):", "Введите дату окончания (и/или время) или длительность ('?' — форматы ввода):";
     PromptEditEndHelp => "Date: YYYY-MM-DD (and/or time), year or month may be omitted. Time: hh:mm (hh: or :mm) or hhmm. Duration: +mm, +hh:mm, +??d??h??m.", "Дата: ГГГГ-ММ-ДД (и/или время), год или месяц можно опустить. Время: чч:мм (чч: или :мм) или ччмм. Длительность: +мм, +чч:мм, +??д??ч??м.";
-    PromptNotify => "Notify before (hh:mm):", "Напомнить за (чч:мм):";
+    PromptNotify => "Notify before (e.g. 1h2m)", "Напомнить за (например, 1h2m)";
     PromptImportPath => "Import from ICS (file path):", "Импорт из ICS (путь к файлу):";
     PromptExportOne => "Export to ICS (file path):", "Экспорт в ICS (путь к файлу):";
     PromptExportMarked => "Export marked events to ICS (file path):", "Экспорт отмеченных в ICS (путь к файлу):";
@@ -107,6 +107,7 @@ define_keys! {
     ErrInvalidStart => "Invalid start time.", "Недопустимое время начала.";
     ErrInvalidDateTime => "Invalid date or time.", "Недопустимая дата или время.";
     ErrInvalidTimeDuration => "Invalid time or duration.", "Недопустимое время или длительность.";
+    ErrNotifyFormat => "Use format like 1h, 30m or 1h2m", "Используйте формат 1h, 30m или 1h2m";
     ErrInvalidDate => "Invalid date.", "Недопустимая дата.";
     ErrInvalidEndDate => "Invalid date: end time must come after start time.", "Недопустимая дата: время окончания должно быть позже времени начала.";
 

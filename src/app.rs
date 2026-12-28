@@ -10,12 +10,11 @@ use ratatui::layout::Rect;
 
 use crate::db::Db;
 use crate::i18n::{self, Key, Locale};
-use crate::input::{
-    days_shift, parse_duration, parse_end, parse_start, parse_start_edit, shift_month, shift_year,
-};
+use crate::input::{days_shift, parse_end, parse_start, parse_start_edit, shift_month, shift_year};
 use crate::model::{Event, duration_between};
 use crate::note;
 use crate::notes::{self, PendingNote};
+use crate::notify_time::{format_offset, parse_offset};
 use crate::ui::{self, RowKind};
 
 /// Name of the running executable: file stem of `argv[0]` without resolving
@@ -1120,14 +1119,16 @@ impl App {
                     }
                     parts.notify = None;
                 } else {
-                    if parse_duration(value).is_none() {
-                        self.fail_prompt(
-                            prompt,
-                            i18n::tr(self.locale, Key::ErrInvalidTimeDuration).into(),
-                        );
-                        return;
+                    match parse_offset(value) {
+                        Ok(offset) => parts.notify = Some(format_offset(offset)),
+                        Err(_) => {
+                            self.fail_prompt(
+                                prompt,
+                                i18n::tr(self.locale, Key::ErrNotifyFormat).into(),
+                            );
+                            return;
+                        }
                     }
-                    parts.notify = Some(value.to_string());
                 }
                 let built = note::build_note(&parts);
                 if built == existing {
@@ -2081,7 +2082,7 @@ mod tests {
         assert_eq!(app.selected_occ.unwrap().event_index, 0);
 
         ch(&mut app, '!');
-        text(&mut app, "00:15");
+        text(&mut app, "15m");
         press(&mut app, KeyCode::Enter);
         assert!(app.mode.is_normal());
 
@@ -2094,7 +2095,7 @@ mod tests {
         let a_note = a_ref
             .as_deref()
             .map(|token| std::fs::read_to_string(notes.join(token)).unwrap());
-        assert_eq!(b_note.as_deref(), Some("!00:15"));
+        assert_eq!(b_note.as_deref(), Some("!15m"));
         assert_eq!(a_note.as_deref(), Some("alpha text"));
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
@@ -2113,24 +2114,21 @@ mod tests {
         let notes = notes::notes_dir(&path);
 
         ch(&mut app, '!');
-        text(&mut app, "00:15");
+        text(&mut app, "15m");
         press(&mut app, KeyCode::Enter);
         press(&mut app, KeyCode::Down);
         ch(&mut app, '!');
-        text(&mut app, "00:30");
+        text(&mut app, "30m");
         press(&mut app, KeyCode::Enter);
 
         let first = app.db.events()[0].description.clone().expect("first note");
         let second = app.db.events()[1].description.clone().expect("second note");
         assert_ne!(first, second);
         assert!(notes::is_note_id(&first) && notes::is_note_id(&second));
-        assert_eq!(
-            std::fs::read_to_string(notes.join(&first)).unwrap(),
-            "!00:15"
-        );
+        assert_eq!(std::fs::read_to_string(notes.join(&first)).unwrap(), "!15m");
         assert_eq!(
             std::fs::read_to_string(notes.join(&second)).unwrap(),
-            "!00:30"
+            "!30m"
         );
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
@@ -2163,33 +2161,33 @@ mod tests {
     }
 
     #[test]
-    fn notify_prompt_sets_and_removes_first_line_and_keeps_body() {
+    fn notify_prompt_stores_canonical_offset_and_keeps_body() {
         let (mut app, path) = test_app("notify-dialog");
         app.db.add_all_day(date(2026, 12, 24), "Событие").unwrap();
         app.set_selected_day(date(2026, 12, 24));
         press(&mut app, KeyCode::Tab);
-        let notes = path.parent().unwrap().join("notes");
+        let notes = notes::notes_dir(&path);
 
         ch(&mut app, '!');
         match &app.mode {
             Mode::Prompt(prompt) => {
-                assert_eq!(prompt.message, "Напомнить за (чч:мм):");
+                assert_eq!(prompt.message, "Напомнить за (например, 1h2m)");
                 assert_eq!(prompt.input, "");
             }
             _ => panic!("notify prompt did not open"),
         }
-        text(&mut app, "00:15");
+        text(&mut app, "1h2m");
         press(&mut app, KeyCode::Enter);
         assert!(app.mode.is_normal());
         let id = app.db.events()[0].description.clone().expect("note id");
         assert!(notes::is_note_id(&id), "{id}");
         let note_path = notes.join(&id);
-        assert_eq!(std::fs::read_to_string(&note_path).unwrap(), "!00:15");
+        assert_eq!(std::fs::read_to_string(&note_path).unwrap(), "!1h2m");
 
-        std::fs::write(&note_path, "!00:15\nBody\nsecond").unwrap();
+        std::fs::write(&note_path, "!1h2m\nBody\nsecond").unwrap();
         ch(&mut app, '!');
         match &app.mode {
-            Mode::Prompt(prompt) => assert_eq!(prompt.input, "00:15"),
+            Mode::Prompt(prompt) => assert_eq!(prompt.input, "1h2m"),
             _ => panic!("notify prompt did not open for edit"),
         }
         ctrl(&mut app, 'u');
@@ -2197,24 +2195,27 @@ mod tests {
         assert!(app.mode.is_normal());
         assert_eq!(std::fs::read_to_string(&note_path).unwrap(), "Body\nsecond");
 
-        std::fs::write(&note_path, "!00:15\nBody").unwrap();
+        std::fs::write(&note_path, "!1h2m\nBody").unwrap();
         ch(&mut app, '!');
         ctrl(&mut app, 'u');
-        text(&mut app, "bad");
+        text(&mut app, "00:15");
         press(&mut app, KeyCode::Enter);
         match &app.mode {
             Mode::Prompt(prompt) => {
                 assert_eq!(
                     prompt.error.as_deref(),
-                    Some("Недопустимое время или длительность.")
+                    Some("Используйте формат 1h, 30m или 1h2m")
                 );
             }
             _ => panic!("invalid notify input should keep the prompt open"),
         }
-        assert_eq!(std::fs::read_to_string(&note_path).unwrap(), "!00:15\nBody");
-        press(&mut app, KeyCode::Esc);
+        assert_eq!(std::fs::read_to_string(&note_path).unwrap(), "!1h2m\nBody");
+        ctrl(&mut app, 'u');
+        text(&mut app, "01h05m");
+        press(&mut app, KeyCode::Enter);
         assert!(app.mode.is_normal());
-        assert_eq!(std::fs::read_to_string(&note_path).unwrap(), "!00:15\nBody");
+        assert_eq!(std::fs::read_to_string(&note_path).unwrap(), "!1h5m\nBody");
+        press(&mut app, KeyCode::Esc);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 

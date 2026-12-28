@@ -8,10 +8,10 @@ use chrono::{DateTime, Local, NaiveDateTime};
 use crate::config;
 use crate::db::Db;
 use crate::i18n::{self, Key};
-use crate::input;
 use crate::model::Event;
 use crate::note;
 use crate::notes;
+use crate::notify_time;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Snapshot {
@@ -35,7 +35,6 @@ struct FireEntry {
 struct Worker {
     db_path: PathBuf,
     command: String,
-    parse: fn(&str) -> Option<i64>,
     events: Vec<Event>,
     /// Notification offset in seconds for each event, indexed like `events`.
     notes: Vec<Option<i64>>,
@@ -57,18 +56,17 @@ fn snapshot_for(db_path: &Path) -> Snapshot {
 }
 
 impl Worker {
-    fn new(db_path: &Path, command: String, parse: fn(&str) -> Option<i64>) -> Result<Self> {
+    fn new(db_path: &Path, command: String) -> Result<Self> {
         let snapshot = snapshot_for(db_path);
         let db = Db::open(db_path)?;
         let events = db.events().to_vec();
         let notes = events
             .iter()
-            .map(|event| load_note_seconds(db_path, event, parse))
+            .map(|event| load_note_seconds(db_path, event))
             .collect();
         Ok(Self {
             db_path: db_path.to_path_buf(),
             command,
-            parse,
             events,
             notes,
             fired: HashSet::new(),
@@ -81,7 +79,7 @@ impl Worker {
         let events = db.events().to_vec();
         let notes = events
             .iter()
-            .map(|event| load_note_seconds(&self.db_path, event, self.parse))
+            .map(|event| load_note_seconds(&self.db_path, event))
             .collect();
         self.events = events;
         self.notes = notes;
@@ -207,11 +205,12 @@ fn fire_identity(event: &Event, index: usize) -> String {
     format!("idx:{index}")
 }
 
-fn load_note_seconds(db_path: &Path, event: &Event, parse: fn(&str) -> Option<i64>) -> Option<i64> {
+fn load_note_seconds(db_path: &Path, event: &Event) -> Option<i64> {
     let bytes = notes::load_note(&notes::notes_dir(db_path), event).ok()??;
     let text = String::from_utf8_lossy(&bytes);
-    let parts = note::parse_note_with(&text, parse);
-    parts.notify.and_then(|value| parse(&value))
+    let parts = note::parse_note(&text);
+    let offset = notify_time::parse_offset(parts.notify.as_deref()?).ok()?;
+    i64::try_from(offset.as_secs()).ok()
 }
 
 fn run_command(command: &str) {
@@ -347,7 +346,7 @@ pub fn run_worker() -> Result<()> {
             let Some(_lock) = acquire_worker_lock(&lock_path)? else {
                 return Ok(());
             };
-            let mut worker = Worker::new(&db_path, command, input::parse_duration)?;
+            let mut worker = Worker::new(&db_path, command)?;
             worker.run();
             Ok(())
         })?;
@@ -468,7 +467,7 @@ pub fn ensure_running(_command: &str) -> Result<()> {
 mod tests {
     use super::*;
     use crate::model::Event;
-    use chrono::Timelike;
+    use chrono::{TimeZone, Timelike};
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -505,7 +504,7 @@ mod tests {
     }
 
     #[test]
-    fn loads_note_notification_seconds_with_test_parser() {
+    fn loads_notification_offset_from_note() {
         let dir = temp_dir("parse");
         let db_path = dir.join("apts");
         let mut db = Db::open(&db_path).unwrap();
@@ -514,37 +513,39 @@ mod tests {
             .and_hms_opt(10, 0, 0)
             .unwrap();
         let mut event = Event::timed_with_duration(start, 3600, "Event");
-        notes::save_note(&notes::notes_dir(&db_path), &mut event, b"!00:00:02\nBody").unwrap();
+        notes::save_note(&notes::notes_dir(&db_path), &mut event, b"!15m\nBody").unwrap();
         db.add(event).unwrap();
-        let worker = Worker::new(&db_path, String::new(), input::parse_duration_test).unwrap();
-        assert_eq!(worker.notes, vec![Some(2)]);
+        let worker = Worker::new(&db_path, String::new()).unwrap();
+        assert_eq!(worker.notes, vec![Some(900)]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn fires_once_three_seconds_before_with_two_second_notify() {
+    fn fires_once_at_zero_offset_and_does_not_refire() {
         let dir = temp_dir("once");
         let marker = dir.join("marker");
-        let start = Local::now().naive_local() + chrono::Duration::seconds(3);
-        let event = Event::timed_with_duration(start, 3600, "Soon");
-        let workers_note = note::parse_note_with("!00:00:02", input::parse_duration_test)
-            .notify
-            .and_then(|value| input::parse_duration_test(&value));
-        assert_eq!(workers_note, Some(2));
+        let now = chrono::Local
+            .with_ymd_and_hms(2026, 12, 24, 10, 0, 0)
+            .unwrap();
+        let event = Event::timed_with_duration(now.naive_local(), 3600, "Now");
         let mut worker = Worker {
             db_path: dir.join("apts"),
             command: marker_command(&marker),
-            parse: input::parse_duration_test,
             events: vec![event],
-            notes: vec![workers_note],
+            notes: vec![Some(0)],
             fired: HashSet::new(),
             snapshot: Snapshot {
                 apts: None,
                 notes: None,
             },
         };
-        let stop_at = Local::now() + chrono::Duration::seconds(3);
-        worker.run_until(stop_at);
+        worker.tick(now);
+        assert!(
+            poll_len(&marker, 1, Duration::from_secs(2)),
+            "zero-offset notification did not fire"
+        );
+        worker.tick(now + chrono::Duration::seconds(1));
+        std::thread::sleep(Duration::from_millis(100));
         assert_eq!(std::fs::read(&marker).unwrap(), b"x");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -557,8 +558,7 @@ mod tests {
         let command = marker_command(&marker);
         let db_path_worker = db_path.clone();
         let handle = std::thread::spawn(move || {
-            let mut worker =
-                Worker::new(&db_path_worker, command, input::parse_duration_test).unwrap();
+            let mut worker = Worker::new(&db_path_worker, command).unwrap();
             worker.run_until(Local::now() + chrono::Duration::seconds(6));
         });
         std::thread::sleep(Duration::from_millis(100));
@@ -568,7 +568,7 @@ mod tests {
         let notes_dir = notes::notes_dir(&db_path);
         let mut db = Db::open(&db_path).unwrap();
         let mut first = Event::timed_with_duration(start, 3600, "First");
-        notes::save_note(&notes_dir, &mut first, b"!0\none").unwrap();
+        notes::save_note(&notes_dir, &mut first, b"!0m\none").unwrap();
         db.add(first).unwrap();
         assert!(
             poll_len(&marker, 1, Duration::from_secs(3)),
@@ -578,7 +578,7 @@ mod tests {
         let now = Local::now().naive_local();
         let start2 = now.date().and_hms_opt(now.hour(), now.minute(), 0).unwrap();
         let mut second = Event::timed_with_duration(start2, 3600, "Second");
-        notes::save_note(&notes_dir, &mut second, b"!0\ntwo").unwrap();
+        notes::save_note(&notes_dir, &mut second, b"!0m\ntwo").unwrap();
         db.add(second).unwrap();
         assert!(
             poll_len(&marker, 2, Duration::from_secs(3)),
