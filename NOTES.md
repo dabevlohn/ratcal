@@ -46,3 +46,4 @@
 - FIX: notes are stored as one UUID v4-named file per event; legacy names are split and migrated once on startup with a `backup-<unix_time>/` copy.
 - T4: worker message is `HH:MM summary` plus a 200-character body; command runs via `sh -c` with `{}`/`{message}` placeholder quoting and `NOTIFY_MESSAGE`, `EVENT_TITLE`, `EVENT_START`, `EVENT_NOTE` env vars.
 - T5: README documents strict offset grammar, legacy migration, worker message, env vars, placeholder quoting and the updated config example; final fmt/clippy/tests clean.
+- FIX2 root cause: fire entries were rebuilt each tick and deduplicated by `(identity, start, offset)` without an explicit per-event pending key, so events with the same fired identity could suppress one another instead of each having its own notification entry.
