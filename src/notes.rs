@@ -10,6 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::db::Db;
 use crate::i18n::{self, Key};
 use crate::model::Event;
+use crate::notify_time::format_offset;
 use anyhow::{Context, Result};
 use uuid::Uuid;
 
@@ -248,6 +249,87 @@ pub fn migrate_legacy_notes(db: &mut Db) -> Result<()> {
                 return Err(err).with_context(|| format!("could not remove legacy note {name}"));
             }
         }
+    }
+    Ok(())
+}
+
+fn legacy_notify_replacement(line: &[u8]) -> Option<String> {
+    let value = line.strip_prefix(b"!")?;
+    let colon = value.iter().position(|&b| b == b':')?;
+    let (hours_bytes, minutes_with_colon) = value.split_at(colon);
+    let minutes_bytes = minutes_with_colon.strip_prefix(b":")?;
+    if hours_bytes.is_empty()
+        || hours_bytes.len() > 2
+        || minutes_bytes.is_empty()
+        || minutes_bytes.len() > 2
+        || !hours_bytes.iter().all(u8::is_ascii_digit)
+        || !minutes_bytes.iter().all(u8::is_ascii_digit)
+    {
+        return None;
+    }
+    let parse_two = |bytes: &[u8]| -> u32 {
+        bytes
+            .iter()
+            .fold(0u32, |acc, &b| acc * 10 + u32::from(b - b'0'))
+    };
+    let hours = parse_two(hours_bytes);
+    let minutes = parse_two(minutes_bytes);
+    if hours > 48 || minutes > 59 {
+        return None;
+    }
+    let offset = std::time::Duration::from_secs(u64::from(hours * 60 + minutes) * 60);
+    Some(format!("!{}", format_offset(offset)))
+}
+
+fn rewrite_legacy_notify_first_line(bytes: &[u8]) -> Option<Vec<u8>> {
+    let (line_part, rest) = match bytes.iter().position(|&b| b == b'\n') {
+        Some(pos) => (&bytes[..pos], &bytes[pos..]),
+        None => (bytes, &[][..]),
+    };
+    let (content, carriage_return) = if let Some(stripped) = line_part.strip_suffix(b"\r") {
+        (stripped, b"\r".as_slice())
+    } else {
+        (line_part, b"".as_slice())
+    };
+    let replacement = legacy_notify_replacement(content)?;
+    let mut out = replacement.into_bytes();
+    out.extend_from_slice(carriage_return);
+    out.extend_from_slice(rest);
+    Some(out)
+}
+
+/// Rewrite legacy `!HH:MM` notification lines into the strict canonical
+/// offset syntax while preserving the remaining bytes and line endings.
+pub fn migrate_legacy_notify_lines(apts_path: &Path) -> Result<()> {
+    let notes_path = notes_dir(apts_path);
+    let entries = match fs::read_dir(&notes_path) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(err.into()),
+    };
+    let mut changed = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        if !entry.file_type()?.is_file() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !is_note_id(&name) {
+            continue;
+        }
+        let bytes = fs::read(entry.path())
+            .with_context(|| format!("could not read note {name} during migration"))?;
+        if let Some(updated) = rewrite_legacy_notify_first_line(&bytes) {
+            changed.push((name, updated));
+        }
+    }
+    if changed.is_empty() {
+        return Ok(());
+    }
+    create_legacy_backup(apts_path, &notes_path)?;
+    for (name, bytes) in changed {
+        write_note_file(&notes_path, &name, &bytes)
+            .with_context(|| format!("could not rewrite legacy notification line in {name}"))?;
     }
     Ok(())
 }
@@ -532,6 +614,87 @@ mod tests {
         notes_after.sort();
         assert_eq!(notes_after, notes_before);
         assert_eq!(backup_dirs(&dir).len(), 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn migration_rewrites_legacy_notify_lines_and_preserves_body() {
+        let dir = temp_dir("migrate-notify");
+        let path = dir.join("apts");
+        let notes = notes_dir(&path);
+        let mut db = Db::open(&path).unwrap();
+        let date = NaiveDate::from_ymd_opt(2026, 12, 24).unwrap();
+        let cases = [
+            ("!00:15\nBody\n", "!15m\nBody\n"),
+            ("!01:30\r\nBody\r\nSecond", "!1h30m\r\nBody\r\nSecond"),
+            ("!1:30\n", "!1h30m\n"),
+            ("!00:00", "!0m"),
+            ("!99:99\nBody\n", "!99:99\nBody\n"),
+            ("!tomorrow\nBody\n", "!tomorrow\nBody\n"),
+            ("!1h2m\nBody", "!1h2m\nBody"),
+        ];
+        let mut ids = Vec::new();
+        for (index, (input, _)) in cases.iter().enumerate() {
+            let mut event = Event::all_day(date, index as i64 + 1, format!("Event {index}"));
+            let id = save_note(&notes, &mut event, input.as_bytes()).unwrap();
+            ids.push(id);
+            db.add(event).unwrap();
+        }
+        drop(db);
+
+        let migrated = Db::open(&path).unwrap();
+        for ((_, expected), id) in cases.iter().zip(&ids) {
+            assert_eq!(
+                fs::read(notes.join(id)).unwrap(),
+                expected.as_bytes(),
+                "note {id}"
+            );
+        }
+        let backups = backup_dirs(&dir);
+        assert_eq!(backups.len(), 1);
+        assert_eq!(
+            fs::read(backups[0].join("notes").join(&ids[0])).unwrap(),
+            cases[0].0.as_bytes()
+        );
+        drop(migrated);
+
+        let mtimes: Vec<(String, SystemTime)> = ids
+            .iter()
+            .map(|id| {
+                (
+                    id.clone(),
+                    fs::metadata(notes.join(id)).unwrap().modified().unwrap(),
+                )
+            })
+            .collect();
+        let again = Db::open(&path).unwrap();
+        for ((_, expected), id) in cases.iter().zip(&ids) {
+            assert_eq!(fs::read(notes.join(id)).unwrap(), expected.as_bytes());
+        }
+        for (id, modified) in mtimes {
+            assert_eq!(
+                fs::metadata(notes.join(&id)).unwrap().modified().unwrap(),
+                modified,
+                "second run rewrote {id}"
+            );
+        }
+        assert_eq!(backup_dirs(&dir).len(), 1);
+        drop(again);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn backups_never_overwrite_an_existing_backup() {
+        let dir = temp_dir("backup-unique");
+        let path = dir.join("apts");
+        let notes = notes_dir(&path);
+        fs::write(&path, "apts data").unwrap();
+        fs::create_dir_all(&notes).unwrap();
+        fs::write(notes.join(new_note_id()), "note data").unwrap();
+        let first = create_legacy_backup(&path, &notes).unwrap();
+        let second = create_legacy_backup(&path, &notes).unwrap();
+        assert_ne!(first, second);
+        assert!(first.exists() && second.exists());
         let _ = fs::remove_dir_all(&dir);
     }
 

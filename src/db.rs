@@ -43,6 +43,7 @@ impl Db {
         crate::meta::load(&path, &mut events)?;
         let mut db = Self { path, events };
         crate::notes::migrate_legacy_notes(&mut db)?;
+        crate::notes::migrate_legacy_notify_lines(db.path())?;
         Ok(db)
     }
 
