@@ -1612,7 +1612,7 @@ fn format_edit_dt(dt: NaiveDateTime) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Frequency, ItemKind, Recurrence};
+    use crate::model::{Event, Frequency, ItemKind, Recurrence};
     use chrono::NaiveDate;
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent};
     use std::path::PathBuf;
@@ -2085,6 +2085,44 @@ mod tests {
             "текст заметки"
         );
         assert!(app.message.as_deref().unwrap().contains("ошибкой"));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn notify_on_empty_note_does_not_share_another_events_note() {
+        let (mut app, path) = test_app("notify-shared-note");
+        let day = date(2026, 12, 24);
+        let b_start = day.and_hms_opt(9, 0, 0).unwrap();
+        let a_start = day.and_hms_opt(10, 0, 0).unwrap();
+        app.db
+            .add(Event::timed(b_start, b_start + chrono::Duration::hours(1), "B").unwrap())
+            .unwrap();
+        let mut a = Event::timed(a_start, a_start + chrono::Duration::hours(1), "A").unwrap();
+        a.description = Some("apt-1".into());
+        app.db.add(a).unwrap();
+        let notes = path.parent().unwrap().join("notes");
+        std::fs::create_dir_all(&notes).unwrap();
+        std::fs::write(notes.join("apt-1"), "alpha text").unwrap();
+        app.set_selected_day(day);
+        press(&mut app, KeyCode::Tab);
+        assert_eq!(app.selected_occ.unwrap().event_index, 0);
+
+        ch(&mut app, '!');
+        text(&mut app, "00:15");
+        press(&mut app, KeyCode::Enter);
+        assert!(app.mode.is_normal());
+
+        let b_ref = app.db.events()[0].description.clone();
+        let a_ref = app.db.events()[1].description.clone();
+        assert_ne!(b_ref, a_ref);
+        let b_note = b_ref
+            .as_deref()
+            .map(|token| std::fs::read_to_string(notes.join(token)).unwrap());
+        let a_note = a_ref
+            .as_deref()
+            .map(|token| std::fs::read_to_string(notes.join(token)).unwrap());
+        assert_eq!(b_note.as_deref(), Some("!00:15"));
+        assert_eq!(a_note.as_deref(), Some("alpha text"));
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
