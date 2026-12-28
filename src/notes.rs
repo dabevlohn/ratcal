@@ -7,7 +7,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::i18n::{self, Key};
-use crate::model::{Event, ItemKind};
+use crate::model::Event;
+use uuid::Uuid;
 
 fn t(key: Key) -> &'static str {
     i18n::tr(i18n::current(), key)
@@ -23,31 +24,85 @@ pub fn notes_dir(apts_path: &Path) -> PathBuf {
         .join("notes")
 }
 
-pub fn safe_token(token: &str) -> bool {
-    !token.is_empty() && token != "." && token != ".." && !token.contains(['/', '\\', '\0'])
+pub fn is_note_id(token: &str) -> bool {
+    let Ok(id) = Uuid::parse_str(token) else {
+        return false;
+    };
+    id.get_version_num() == 4 && token == id.hyphenated().to_string()
 }
 
-/// All-day events use their `apts` `[id]`; timed appointments have no id in
-/// the native format, so they use an `apt-N` fallback token.
-pub fn event_note_token(event: &Event, event_index: usize) -> String {
-    match event.kind {
-        ItemKind::AllDay { id } => id.to_string(),
-        ItemKind::Timed => format!("apt-{}", event_index + 1),
+pub fn new_note_id() -> String {
+    Uuid::new_v4().hyphenated().to_string()
+}
+
+pub fn event_note_id(event: &Event) -> Option<&str> {
+    event
+        .description
+        .as_deref()
+        .filter(|token| is_note_id(token))
+}
+
+/// Read an event's note through its UUID reference. A missing reference or
+/// missing file means the event has no note.
+pub fn load_note(notes_dir: &Path, event: &Event) -> io::Result<Option<Vec<u8>>> {
+    let Some(token) = event_note_id(event) else {
+        return Ok(None);
+    };
+    match fs::read(notes_dir.join(token)) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
+pub fn load_note_text(notes_dir: &Path, event: &Event) -> String {
+    load_note(notes_dir, event)
+        .ok()
+        .flatten()
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        .unwrap_or_default()
+}
+
+fn write_note_file(notes_dir: &Path, token: &str, contents: &[u8]) -> io::Result<PathBuf> {
+    if !is_note_id(token) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            t(Key::ErrNoteFileName),
+        ));
+    }
+    fs::create_dir_all(notes_dir)?;
+    let tmp = create_private_temp(notes_dir, token, contents)?;
+    let target = notes_dir.join(token);
+    if let Err(err) = fs::rename(&tmp, &target) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
+    Ok(target)
+}
+
+/// Save note contents using the event's existing UUID, or allocate a new UUID
+/// for an event that has no note yet. The reference is updated only after the
+/// file is safely in place.
+pub fn save_note(notes_dir: &Path, event: &mut Event, contents: &[u8]) -> io::Result<String> {
+    let token = match event_note_id(event) {
+        Some(token) => token.to_string(),
+        None => new_note_id(),
+    };
+    write_note_file(notes_dir, &token, contents)?;
+    event.description = Some(token.clone());
+    Ok(token)
+}
+
+pub fn delete_note(notes_dir: &Path, event: &Event) {
+    if let Some(token) = event_note_id(event) {
+        let _ = fs::remove_file(notes_dir.join(token));
     }
 }
 
 pub struct PendingNote {
     pub event_index: usize,
-    pub token: String,
     pub notes_dir: PathBuf,
     pub edit_path: PathBuf,
-}
-
-impl PendingNote {
-    #[cfg(test)]
-    pub fn target_path(&self) -> PathBuf {
-        self.notes_dir.join(&self.token)
-    }
 }
 
 impl Drop for PendingNote {
@@ -98,27 +153,10 @@ fn create_private_temp(dir: &Path, label: &str, contents: &[u8]) -> io::Result<P
 
 pub fn prepare_note_edit(
     notes_dir: &Path,
-    existing_token: Option<&str>,
-    token: &str,
+    event: &Event,
     event_index: usize,
 ) -> io::Result<PendingNote> {
-    if !safe_token(token) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            t(Key::ErrNoteFileName),
-        ));
-    }
-    let contents = match existing_token.filter(|t| safe_token(t)) {
-        Some(old) => {
-            let path = notes_dir.join(old);
-            if path.is_file() {
-                fs::read(path)?
-            } else {
-                Vec::new()
-            }
-        }
-        None => Vec::new(),
-    };
+    let contents = load_note(notes_dir, event)?.unwrap_or_default();
     let edit_path = create_private_temp(
         &env::temp_dir(),
         &format!("{}-note", crate::app::app_id()),
@@ -126,27 +164,9 @@ pub fn prepare_note_edit(
     )?;
     Ok(PendingNote {
         event_index,
-        token: token.to_string(),
         notes_dir: notes_dir.to_path_buf(),
         edit_path,
     })
-}
-
-pub fn save_note(notes_dir: &Path, token: &str, contents: &[u8]) -> io::Result<PathBuf> {
-    if !safe_token(token) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            t(Key::ErrNoteFileName),
-        ));
-    }
-    fs::create_dir_all(notes_dir)?;
-    let tmp = create_private_temp(notes_dir, token, contents)?;
-    let target = notes_dir.join(token);
-    if let Err(err) = fs::rename(&tmp, &target) {
-        let _ = fs::remove_file(&tmp);
-        return Err(err);
-    }
-    Ok(target)
 }
 
 fn editor_command() -> String {
@@ -199,55 +219,142 @@ mod tests {
         dir
     }
 
-    #[test]
-    fn note_token_uses_event_id_and_timed_fallback() {
-        let date = NaiveDate::from_ymd_opt(2026, 12, 24).unwrap();
-        let all_day = Event::all_day(date, 42, "Событие");
-        assert_eq!(event_note_token(&all_day, 0), "42");
+    fn uuid_v4_shape(token: &str) -> bool {
+        if token.len() != 36 {
+            return false;
+        }
+        let bytes = token.as_bytes();
+        for (i, &b) in bytes.iter().enumerate() {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                if b != b'-' {
+                    return false;
+                }
+            } else if !(b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+                return false;
+            }
+        }
+        bytes[14] == b'4' && matches!(bytes[19], b'8' | b'9' | b'a' | b'b')
+    }
 
-        let start = date.and_hms_opt(9, 0, 0).unwrap();
-        let end = date.and_hms_opt(10, 0, 0).unwrap();
-        let timed = Event::timed(start, end, "Встреча").unwrap();
-        assert_eq!(event_note_token(&timed, 3), "apt-4");
+    fn sample_event() -> Event {
+        let date = NaiveDate::from_ymd_opt(2026, 12, 24).unwrap();
+        Event::all_day(date, 1, "Событие")
     }
 
     #[test]
-    fn prepare_and_save_note_roundtrip() {
+    fn generated_note_ids_are_lowercase_uuid_v4() {
+        for _ in 0..32 {
+            let id = new_note_id();
+            assert!(uuid_v4_shape(&id), "{id}");
+            assert!(is_note_id(&id), "{id}");
+            assert!(!is_note_id(&id.to_uppercase()), "{id}");
+        }
+    }
+
+    #[test]
+    fn prepare_and_save_uses_new_uuid_then_rewrites_same_file() {
         let dir = temp_dir("roundtrip");
         let notes = dir.join("notes");
-        fs::create_dir_all(&notes).unwrap();
-        fs::write(notes.join("old"), "старый текст").unwrap();
-
-        let pending = prepare_note_edit(&notes, Some("old"), "7", 0).unwrap();
-        assert_eq!(
-            fs::read_to_string(&pending.edit_path).unwrap(),
-            "старый текст"
-        );
+        let mut event = sample_event();
+        let pending = prepare_note_edit(&notes, &event, 0).unwrap();
+        assert_eq!(fs::read_to_string(&pending.edit_path).unwrap(), "");
         let edit_path = pending.edit_path.clone();
         fs::write(&edit_path, "новый текст").unwrap();
 
-        let target = save_note(
+        let id = save_note(
             &pending.notes_dir,
-            &pending.token,
+            &mut event,
             &fs::read(&edit_path).unwrap(),
         )
         .unwrap();
-        assert_eq!(target, notes.join("7"));
-        assert_eq!(fs::read_to_string(&target).unwrap(), "новый текст");
+        assert!(uuid_v4_shape(&id), "{id}");
+        assert_eq!(event.description.as_deref(), Some(id.as_str()));
+        assert_eq!(fs::read_to_string(notes.join(&id)).unwrap(), "новый текст");
         drop(pending);
         assert!(!edit_path.exists());
+
+        let pending = prepare_note_edit(&notes, &event, 0).unwrap();
+        assert_eq!(
+            fs::read_to_string(&pending.edit_path).unwrap(),
+            "новый текст"
+        );
+        fs::write(&pending.edit_path, "изменённый текст").unwrap();
+        let same = save_note(
+            &pending.notes_dir,
+            &mut event,
+            "изменённый текст".as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(same, id);
+        assert_eq!(
+            fs::read_to_string(notes.join(&id)).unwrap(),
+            "изменённый текст"
+        );
+        drop(pending);
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn unsafe_tokens_are_rejected() {
-        assert!(safe_token("7"));
-        assert!(safe_token("apt-1"));
-        assert!(!safe_token("../escape"));
-        assert!(!safe_token("dir/file"));
-        assert!(!safe_token(".."));
+    fn unsafe_and_legacy_tokens_are_rejected_without_reads() {
+        assert!(!is_note_id("7"));
+        assert!(!is_note_id("apt-1"));
+        assert!(!is_note_id("../escape"));
+        assert!(!is_note_id("dir/file"));
+        assert!(!is_note_id(".."));
         let dir = temp_dir("unsafe");
-        assert!(save_note(&dir.join("notes"), "../escape", b"x").is_err());
+        let notes = dir.join("notes");
+        fs::create_dir_all(&notes).unwrap();
+        fs::write(notes.join("apt-1"), "old").unwrap();
+        let mut event = sample_event();
+        event.description = Some("apt-1".into());
+        assert_eq!(load_note(&notes, &event).unwrap(), None);
+        assert!(write_note_file(&notes, "../escape", b"x").is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn missing_uuid_file_means_no_note() {
+        let dir = temp_dir("missing");
+        let notes = dir.join("notes");
+        let mut event = sample_event();
+        save_note(&notes, &mut event, b"one").unwrap();
+        let other = Event::all_day(NaiveDate::from_ymd_opt(2026, 12, 25).unwrap(), 2, "Другое");
+        assert_eq!(load_note(&notes, &other).unwrap(), None);
+        let mut ghost = sample_event();
+        ghost.description = Some(new_note_id());
+        assert_eq!(load_note(&notes, &ghost).unwrap(), None);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn two_note_less_events_get_distinct_uuid_files() {
+        let dir = temp_dir("two");
+        let notes = dir.join("notes");
+        let mut first = sample_event();
+        let mut second = Event::all_day(NaiveDate::from_ymd_opt(2026, 12, 25).unwrap(), 2, "Два");
+        let first_id = save_note(&notes, &mut first, b"!00:15").unwrap();
+        let second_id = save_note(&notes, &mut second, b"!00:30").unwrap();
+        assert_ne!(first_id, second_id);
+        assert!(uuid_v4_shape(&first_id) && uuid_v4_shape(&second_id));
+        assert_eq!(fs::read_to_string(notes.join(&first_id)).unwrap(), "!00:15");
+        assert_eq!(
+            fs::read_to_string(notes.join(&second_id)).unwrap(),
+            "!00:30"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn deleting_one_note_keeps_the_other() {
+        let dir = temp_dir("delete");
+        let notes = dir.join("notes");
+        let mut first = sample_event();
+        let mut second = Event::all_day(NaiveDate::from_ymd_opt(2026, 12, 25).unwrap(), 2, "Два");
+        let first_id = save_note(&notes, &mut first, b"one").unwrap();
+        let second_id = save_note(&notes, &mut second, b"two").unwrap();
+        delete_note(&notes, &first);
+        assert!(!notes.join(&first_id).exists());
+        assert_eq!(fs::read_to_string(notes.join(&second_id)).unwrap(), "two");
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -255,7 +362,8 @@ mod tests {
     fn temp_note_files_are_private() {
         let dir = temp_dir("private");
         let notes = dir.join("notes");
-        let pending = prepare_note_edit(&notes, None, "1", 0).unwrap();
+        let event = sample_event();
+        let pending = prepare_note_edit(&notes, &event, 0).unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -266,11 +374,16 @@ mod tests {
                 & 0o777;
             assert_eq!(mode, 0o600);
         }
-        let saved = save_note(&notes, "1", b"note").unwrap();
+        let mut saved_event = sample_event();
+        let saved = save_note(&notes, &mut saved_event, b"note").unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mode = fs::metadata(&saved).unwrap().permissions().mode() & 0o777;
+            let mode = fs::metadata(notes.join(&saved))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
             assert_eq!(mode, 0o600);
         }
         let edit_path = pending.edit_path.clone();

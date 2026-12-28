@@ -258,8 +258,7 @@ impl App {
         let event = self.selected_occ;
         let token = event
             .and_then(|key| self.db.event(key.event_index))
-            .and_then(|event| event.description.as_deref())
-            .filter(|token| notes::safe_token(token))
+            .and_then(|event| notes::event_note_id(event))
             .map(str::to_string);
         if self.note_event == event && self.note_token == token {
             return;
@@ -268,7 +267,7 @@ impl App {
         self.note_token = token;
         self.note_text = event
             .and_then(|key| self.db.event(key.event_index))
-            .map(|event| load_event_note(&self.db, event))
+            .map(|event| notes::load_note_text(&notes::notes_dir(self.db.path()), event))
             .unwrap_or_default();
         self.note_scroll = 0;
         self.note_selection = None;
@@ -674,7 +673,7 @@ impl App {
         let Some(event) = self.db.event(key.event_index) else {
             return;
         };
-        let note = load_event_note(&self.db, event);
+        let note = notes::load_note_text(&notes::notes_dir(self.db.path()), event);
         self.mode = Mode::View(ViewState {
             title: event.summary.clone(),
             note,
@@ -700,14 +699,8 @@ impl App {
         let Some(event) = self.db.event(key.event_index) else {
             return;
         };
-        let token = notes::event_note_token(event, key.event_index);
         let notes_dir = notes::notes_dir(self.db.path());
-        match notes::prepare_note_edit(
-            &notes_dir,
-            event.description.as_deref(),
-            &token,
-            key.event_index,
-        ) {
+        match notes::prepare_note_edit(&notes_dir, event, key.event_index) {
             Ok(pending) => self.pending_note = Some(pending),
             Err(err) => {
                 self.message = Some(i18n::trf(
@@ -733,7 +726,7 @@ impl App {
         let Some(event) = self.db.event(key.event_index) else {
             return;
         };
-        let existing = load_event_note(&self.db, event);
+        let existing = notes::load_note_text(&notes::notes_dir(self.db.path()), event);
         let current = note::parse_note(&existing).notify.unwrap_or_default();
         self.start_prompt(
             PromptKind::Notify {
@@ -764,7 +757,10 @@ impl App {
                 return;
             }
         };
-        if let Err(err) = notes::save_note(&pending.notes_dir, &pending.token, &contents) {
+        let Some(mut event) = self.db.event(pending.event_index).cloned() else {
+            return;
+        };
+        if let Err(err) = notes::save_note(&pending.notes_dir, &mut event, &contents) {
             self.message = Some(i18n::trf(
                 self.locale,
                 Key::NoteSaveFailed,
@@ -772,10 +768,6 @@ impl App {
             ));
             return;
         }
-        let Some(mut event) = self.db.event(pending.event_index).cloned() else {
-            return;
-        };
-        event.description = Some(pending.token.clone());
         match self.db.update(pending.event_index, event) {
             Ok(()) => {
                 self.message = None;
@@ -1102,21 +1094,15 @@ impl App {
                 }
             }
             PromptKind::Notify { index } => {
-                let Some(event) = self.db.event(index).cloned() else {
+                let Some(mut event) = self.db.event(index).cloned() else {
                     self.mode = Mode::Normal;
                     return;
                 };
                 let notes_dir = notes::notes_dir(self.db.path());
-                let token = event
-                    .description
-                    .as_deref()
-                    .filter(|token| notes::safe_token(token))
-                    .map(str::to_string)
-                    .unwrap_or_else(|| notes::event_note_token(&event, index));
-                let path = notes_dir.join(&token);
-                let existing = match std::fs::read(&path) {
-                    Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
-                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
+                let existing = match notes::load_note(&notes_dir, &event) {
+                    Ok(bytes) => bytes
+                        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                        .unwrap_or_default(),
                     Err(err) => {
                         self.fail_prompt(
                             prompt,
@@ -1148,15 +1134,13 @@ impl App {
                     self.mode = Mode::Normal;
                     return;
                 }
-                if let Err(err) = notes::save_note(&notes_dir, &token, built.as_bytes()) {
+                if let Err(err) = notes::save_note(&notes_dir, &mut event, built.as_bytes()) {
                     self.fail_prompt(
                         prompt,
                         i18n::trf(self.locale, Key::NoteSaveFailed, &[&err.to_string()]),
                     );
                     return;
                 }
-                let mut event = event;
-                event.description = Some(token);
                 match self.db.update(index, event) {
                     Ok(()) => {
                         self.mode = Mode::Normal;
@@ -1413,9 +1397,13 @@ impl App {
                 self.refresh_after_mutation(None);
             }
             ChoiceAction::DeleteAll(index) => {
+                let note_event = self.db.event(index).cloned();
                 if let Err(err) = self.db.remove(index) {
                     self.message = Some(err.to_string());
                     return;
+                }
+                if let Some(event) = note_event {
+                    notes::delete_note(&notes::notes_dir(self.db.path()), &event);
                 }
                 self.selected_occ = None;
                 self.refresh_after_mutation(None);
@@ -1575,19 +1563,6 @@ impl App {
             _ => {}
         }
     }
-}
-
-fn load_event_note(db: &Db, event: &Event) -> String {
-    event
-        .description
-        .as_deref()
-        .filter(|token| notes::safe_token(token))
-        .and_then(|token| {
-            let path = notes::notes_dir(db.path()).join(token);
-            std::fs::read(path).ok()
-        })
-        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-        .unwrap_or_default()
 }
 
 fn contains(rect: Rect, x: u16, y: u16) -> bool {
@@ -2045,7 +2020,7 @@ mod tests {
     }
 
     #[test]
-    fn edit_note_saves_file_named_by_event_id_and_updates_apts() {
+    fn edit_note_saves_uuid_named_file_and_updates_apts() {
         let (mut app, path) = test_app("note-edit");
         app.db.add_all_day(date(2026, 12, 24), "Событие").unwrap();
         app.set_selected_day(date(2026, 12, 24));
@@ -2054,21 +2029,21 @@ mod tests {
 
         ch(&mut app, 'n');
         let pending = app.take_note_edit().expect("note edit request");
-        assert_eq!(pending.token, "1");
-        let notes_dir = path.parent().unwrap().join("notes");
-        assert_eq!(pending.target_path(), notes_dir.join("1"));
+        let notes_dir = notes::notes_dir(&path);
         std::fs::write(&pending.edit_path, "текст заметки").unwrap();
         let edit_path = pending.edit_path.clone();
         app.finish_note_edit(pending, Ok(()));
 
         assert!(!edit_path.exists());
+        let id = app.db.events()[0].description.clone().expect("note id");
+        assert!(notes::is_note_id(&id), "{id}");
         assert_eq!(
-            std::fs::read_to_string(notes_dir.join("1")).unwrap(),
+            std::fs::read_to_string(notes_dir.join(&id)).unwrap(),
             "текст заметки"
         );
-        assert_eq!(app.db.events()[0].description.as_deref(), Some("1"));
         let apts = std::fs::read_to_string(&path).unwrap();
-        assert!(apts.contains(">1 Событие"), "{apts}");
+        assert!(apts.contains(">"), "{apts}");
+        assert!(apts.contains("Событие"), "{apts}");
 
         ch(&mut app, 'n');
         let pending = app.take_note_edit().expect("note edit request");
@@ -2079,9 +2054,9 @@ mod tests {
         let edit_path = pending.edit_path.clone();
         app.finish_note_edit(pending, Err("редактор завершился с ошибкой".into()));
         assert!(!edit_path.exists());
-        assert_eq!(app.db.events()[0].description.as_deref(), Some("1"));
+        assert_eq!(app.db.events()[0].description.as_deref(), Some(id.as_str()));
         assert_eq!(
-            std::fs::read_to_string(notes_dir.join("1")).unwrap(),
+            std::fs::read_to_string(notes_dir.join(&id)).unwrap(),
             "текст заметки"
         );
         assert!(app.message.as_deref().unwrap().contains("ошибкой"));
@@ -2098,11 +2073,9 @@ mod tests {
             .add(Event::timed(b_start, b_start + chrono::Duration::hours(1), "B").unwrap())
             .unwrap();
         let mut a = Event::timed(a_start, a_start + chrono::Duration::hours(1), "A").unwrap();
-        a.description = Some("apt-1".into());
+        let notes = notes::notes_dir(&path);
+        notes::save_note(&notes, &mut a, b"alpha text").unwrap();
         app.db.add(a).unwrap();
-        let notes = path.parent().unwrap().join("notes");
-        std::fs::create_dir_all(&notes).unwrap();
-        std::fs::write(notes.join("apt-1"), "alpha text").unwrap();
         app.set_selected_day(day);
         press(&mut app, KeyCode::Tab);
         assert_eq!(app.selected_occ.unwrap().event_index, 0);
@@ -2127,6 +2100,69 @@ mod tests {
     }
 
     #[test]
+    fn two_note_less_events_get_separate_uuid_notifications() {
+        let (mut app, path) = test_app("notify-two-empty");
+        let day = date(2026, 12, 24);
+        for (hour, title) in [(9, "First"), (10, "Second")] {
+            let start = day.and_hms_opt(hour, 0, 0).unwrap();
+            let event = Event::timed(start, start + chrono::Duration::hours(1), title).unwrap();
+            app.db.add(event).unwrap();
+        }
+        app.set_selected_day(day);
+        press(&mut app, KeyCode::Tab);
+        let notes = notes::notes_dir(&path);
+
+        ch(&mut app, '!');
+        text(&mut app, "00:15");
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Down);
+        ch(&mut app, '!');
+        text(&mut app, "00:30");
+        press(&mut app, KeyCode::Enter);
+
+        let first = app.db.events()[0].description.clone().expect("first note");
+        let second = app.db.events()[1].description.clone().expect("second note");
+        assert_ne!(first, second);
+        assert!(notes::is_note_id(&first) && notes::is_note_id(&second));
+        assert_eq!(
+            std::fs::read_to_string(notes.join(&first)).unwrap(),
+            "!00:15"
+        );
+        assert_eq!(
+            std::fs::read_to_string(notes.join(&second)).unwrap(),
+            "!00:30"
+        );
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn deleting_event_removes_only_its_own_note() {
+        let (mut app, path) = test_app("delete-note");
+        let notes = notes::notes_dir(&path);
+        let day = date(2026, 12, 24);
+        let mut keep = Event::all_day(day, 1, "Keep");
+        notes::save_note(&notes, &mut keep, b"keep note").unwrap();
+        app.db.add(keep).unwrap();
+        let mut drop_it = Event::all_day(day, 2, "Drop");
+        notes::save_note(&notes, &mut drop_it, b"drop note").unwrap();
+        app.db.add(drop_it).unwrap();
+        let keep_id = app.db.events()[0].description.clone().unwrap();
+        let drop_id = app.db.events()[1].description.clone().unwrap();
+        app.set_selected_day(day);
+        press(&mut app, KeyCode::Tab);
+
+        ch(&mut app, 'd');
+        ch(&mut app, 's');
+        assert_eq!(app.db.events().len(), 1);
+        assert!(!notes.join(&drop_id).exists());
+        assert_eq!(
+            std::fs::read_to_string(notes.join(&keep_id)).unwrap(),
+            "keep note"
+        );
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
     fn notify_prompt_sets_and_removes_first_line_and_keeps_body() {
         let (mut app, path) = test_app("notify-dialog");
         app.db.add_all_day(date(2026, 12, 24), "Событие").unwrap();
@@ -2145,10 +2181,12 @@ mod tests {
         text(&mut app, "00:15");
         press(&mut app, KeyCode::Enter);
         assert!(app.mode.is_normal());
-        assert_eq!(std::fs::read_to_string(notes.join("1")).unwrap(), "!00:15");
-        assert_eq!(app.db.events()[0].description.as_deref(), Some("1"));
+        let id = app.db.events()[0].description.clone().expect("note id");
+        assert!(notes::is_note_id(&id), "{id}");
+        let note_path = notes.join(&id);
+        assert_eq!(std::fs::read_to_string(&note_path).unwrap(), "!00:15");
 
-        std::fs::write(notes.join("1"), "!00:15\nBody\nsecond").unwrap();
+        std::fs::write(&note_path, "!00:15\nBody\nsecond").unwrap();
         ch(&mut app, '!');
         match &app.mode {
             Mode::Prompt(prompt) => assert_eq!(prompt.input, "00:15"),
@@ -2157,12 +2195,9 @@ mod tests {
         ctrl(&mut app, 'u');
         press(&mut app, KeyCode::Enter);
         assert!(app.mode.is_normal());
-        assert_eq!(
-            std::fs::read_to_string(notes.join("1")).unwrap(),
-            "Body\nsecond"
-        );
+        assert_eq!(std::fs::read_to_string(&note_path).unwrap(), "Body\nsecond");
 
-        std::fs::write(notes.join("1"), "!00:15\nBody").unwrap();
+        std::fs::write(&note_path, "!00:15\nBody").unwrap();
         ch(&mut app, '!');
         ctrl(&mut app, 'u');
         text(&mut app, "bad");
@@ -2176,16 +2211,10 @@ mod tests {
             }
             _ => panic!("invalid notify input should keep the prompt open"),
         }
-        assert_eq!(
-            std::fs::read_to_string(notes.join("1")).unwrap(),
-            "!00:15\nBody"
-        );
+        assert_eq!(std::fs::read_to_string(&note_path).unwrap(), "!00:15\nBody");
         press(&mut app, KeyCode::Esc);
         assert!(app.mode.is_normal());
-        assert_eq!(
-            std::fs::read_to_string(notes.join("1")).unwrap(),
-            "!00:15\nBody"
-        );
+        assert_eq!(std::fs::read_to_string(&note_path).unwrap(), "!00:15\nBody");
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
@@ -2205,7 +2234,9 @@ mod tests {
         ch(&mut app, '!');
         assert!(matches!(app.mode, Mode::Prompt(_)));
         press(&mut app, KeyCode::Esc);
-        assert!(std::fs::read_to_string(path.parent().unwrap().join("notes/1")).is_err());
+        let notes_dir = notes::notes_dir(&path);
+        let note_count = std::fs::read_dir(notes_dir).map(|d| d.count()).unwrap_or(0);
+        assert_eq!(note_count, 0);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
@@ -2224,11 +2255,13 @@ mod tests {
     fn view_opens_popup_with_event_note_and_closes() {
         let (mut app, path) = test_app("view-note");
         let mut event = Event::all_day(date(2026, 12, 24), 1, "Заголовок");
-        event.description = Some("1".into());
+        notes::save_note(
+            &notes::notes_dir(&path),
+            &mut event,
+            "Текст заметки".as_bytes(),
+        )
+        .unwrap();
         app.db.add(event).unwrap();
-        let notes = path.parent().unwrap().join("notes");
-        std::fs::create_dir_all(&notes).unwrap();
-        std::fs::write(notes.join("1"), "Текст заметки").unwrap();
         app.set_selected_day(date(2026, 12, 24));
         press(&mut app, KeyCode::Tab);
 
@@ -2377,12 +2410,9 @@ mod tests {
     fn note_mouse_selection_copies_exact_text_and_handles_ctrl_c_variants() {
         let (mut app, path) = test_app("note-copy");
         let mut event = Event::all_day(date(2026, 12, 24), 1, "Событие");
-        event.description = Some("1".into());
-        app.db.add(event).unwrap();
-        let notes = path.parent().unwrap().join("notes");
-        std::fs::create_dir_all(&notes).unwrap();
         let note = "Первая строка\nВторая строка";
-        std::fs::write(notes.join("1"), note).unwrap();
+        notes::save_note(&notes::notes_dir(&path), &mut event, note.as_bytes()).unwrap();
+        app.db.add(event).unwrap();
         app.set_screen(100, 24);
         app.set_selected_day(date(2026, 12, 24));
         app.focus = Focus::Events;
@@ -2423,11 +2453,13 @@ mod tests {
     fn note_click_without_drag_clears_selection_and_copy_is_noop() {
         let (mut app, path) = test_app("note-click");
         let mut event = Event::all_day(date(2026, 12, 24), 1, "Событие");
-        event.description = Some("1".into());
+        notes::save_note(
+            &notes::notes_dir(&path),
+            &mut event,
+            "Текст заметки".as_bytes(),
+        )
+        .unwrap();
         app.db.add(event).unwrap();
-        let notes = path.parent().unwrap().join("notes");
-        std::fs::create_dir_all(&notes).unwrap();
-        std::fs::write(notes.join("1"), "Текст заметки").unwrap();
         app.set_screen(100, 24);
         app.set_selected_day(date(2026, 12, 24));
         let (x, y) = note_cell(&app, 0);
@@ -2443,15 +2475,12 @@ mod tests {
     fn note_wheel_scrolls_only_note_panel() {
         let (mut app, path) = test_app("note-scroll");
         let mut event = Event::all_day(date(2026, 12, 24), 1, "Событие");
-        event.description = Some("1".into());
-        app.db.add(event).unwrap();
-        let notes = path.parent().unwrap().join("notes");
-        std::fs::create_dir_all(&notes).unwrap();
         let long_note = (1..=40)
             .map(|line| format!("Строка {line}"))
             .collect::<Vec<_>>()
             .join("\n");
-        std::fs::write(notes.join("1"), long_note).unwrap();
+        notes::save_note(&notes::notes_dir(&path), &mut event, long_note.as_bytes()).unwrap();
+        app.db.add(event).unwrap();
         app.set_screen(100, 12);
         app.set_selected_day(date(2026, 12, 24));
         let lay = ui::layout(app.screen);

@@ -201,22 +201,14 @@ fn fire_identity(event: &Event, index: usize) -> String {
     if let Some(uid) = &event.uid {
         return format!("uid:{uid}");
     }
-    if let Some(token) = event
-        .description
-        .as_deref()
-        .filter(|token| notes::safe_token(token))
-    {
+    if let Some(token) = notes::event_note_id(event) {
         return format!("note:{token}");
     }
     format!("idx:{index}")
 }
 
 fn load_note_seconds(db_path: &Path, event: &Event, parse: fn(&str) -> Option<i64>) -> Option<i64> {
-    let token = event
-        .description
-        .as_deref()
-        .filter(|token| notes::safe_token(token))?;
-    let bytes = std::fs::read(notes::notes_dir(db_path).join(token)).ok()?;
+    let bytes = notes::load_note(&notes::notes_dir(db_path), event).ok()??;
     let text = String::from_utf8_lossy(&bytes);
     let parts = note::parse_note_with(&text, parse);
     parts.notify.and_then(|value| parse(&value))
@@ -522,9 +514,8 @@ mod tests {
             .and_hms_opt(10, 0, 0)
             .unwrap();
         let mut event = Event::timed_with_duration(start, 3600, "Event");
-        event.description = Some("apt-1".into());
+        notes::save_note(&notes::notes_dir(&db_path), &mut event, b"!00:00:02\nBody").unwrap();
         db.add(event).unwrap();
-        notes::save_note(&notes::notes_dir(&db_path), "apt-1", b"!00:00:02\nBody").unwrap();
         let worker = Worker::new(&db_path, String::new(), input::parse_duration_test).unwrap();
         assert_eq!(worker.notes, vec![Some(2)]);
         let _ = std::fs::remove_dir_all(&dir);
@@ -575,10 +566,9 @@ mod tests {
         let now = Local::now().naive_local();
         let start = now.date().and_hms_opt(now.hour(), now.minute(), 0).unwrap();
         let notes_dir = notes::notes_dir(&db_path);
-        notes::save_note(&notes_dir, "apt-1", b"!0\none").unwrap();
         let mut db = Db::open(&db_path).unwrap();
         let mut first = Event::timed_with_duration(start, 3600, "First");
-        first.description = Some("apt-1".into());
+        notes::save_note(&notes_dir, &mut first, b"!0\none").unwrap();
         db.add(first).unwrap();
         assert!(
             poll_len(&marker, 1, Duration::from_secs(3)),
@@ -587,9 +577,8 @@ mod tests {
 
         let now = Local::now().naive_local();
         let start2 = now.date().and_hms_opt(now.hour(), now.minute(), 0).unwrap();
-        notes::save_note(&notes_dir, "apt-2", b"!0\ntwo").unwrap();
         let mut second = Event::timed_with_duration(start2, 3600, "Second");
-        second.description = Some("apt-2".into());
+        notes::save_note(&notes_dir, &mut second, b"!0\ntwo").unwrap();
         db.add(second).unwrap();
         assert!(
             poll_len(&marker, 2, Duration::from_secs(3)),
