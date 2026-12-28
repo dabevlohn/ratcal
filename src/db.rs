@@ -41,7 +41,9 @@ impl Db {
             }
         };
         crate::meta::load(&path, &mut events)?;
-        Ok(Self { path, events })
+        let mut db = Self { path, events };
+        crate::notes::migrate_legacy_notes(&mut db)?;
+        Ok(db)
     }
 
     pub fn default_path() -> Result<PathBuf> {

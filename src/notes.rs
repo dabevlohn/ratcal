@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::env;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
@@ -6,8 +7,10 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::db::Db;
 use crate::i18n::{self, Key};
 use crate::model::Event;
+use anyhow::{Context, Result};
 use uuid::Uuid;
 
 fn t(key: Key) -> &'static str {
@@ -97,6 +100,156 @@ pub fn delete_note(notes_dir: &Path, event: &Event) {
     if let Some(token) = event_note_id(event) {
         let _ = fs::remove_file(notes_dir.join(token));
     }
+}
+
+fn safe_legacy_token(token: &str) -> bool {
+    !token.is_empty()
+        && token != "."
+        && token != ".."
+        && !token.starts_with('.')
+        && !token.contains('/')
+        && !token.contains('\\')
+        && !token.contains('\0')
+}
+
+fn copy_dir_all(src: &Path, dst: &Path) -> io::Result<()> {
+    fs::create_dir_all(dst)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let file_type = entry.file_type()?;
+        let target = dst.join(entry.file_name());
+        if file_type.is_dir() {
+            copy_dir_all(&entry.path(), &target)?;
+        } else if file_type.is_file() {
+            fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
+}
+
+fn create_legacy_backup(db_path: &Path, notes_path: &Path) -> Result<PathBuf> {
+    let data_dir = db_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let mut backup = data_dir.join(format!("backup-{secs}"));
+    let mut suffix = 1u32;
+    while backup.exists() {
+        backup = data_dir.join(format!("backup-{secs}-{suffix}"));
+        suffix += 1;
+    }
+    fs::create_dir_all(&backup)
+        .with_context(|| format!("could not create backup {}", backup.display()))?;
+    if db_path.exists() {
+        fs::copy(db_path, backup.join("apts"))
+            .with_context(|| format!("could not back up {}", db_path.display()))?;
+    }
+    let meta = crate::meta::meta_path(db_path);
+    if meta.exists() {
+        fs::copy(&meta, backup.join("meta.toml"))
+            .with_context(|| format!("could not back up {}", meta.display()))?;
+    }
+    if notes_path.exists() {
+        copy_dir_all(notes_path, &backup.join("notes"))
+            .with_context(|| format!("could not back up {}", notes_path.display()))?;
+    }
+    Ok(backup)
+}
+
+/// Convert old non-UUID note references and files into one UUID file per
+/// event. Nothing is changed (and no backup is made) when no legacy data is
+/// present, so repeated runs are no-ops.
+pub fn migrate_legacy_notes(db: &mut Db) -> Result<()> {
+    let notes_path = notes_dir(db.path());
+    let mut old_files: Vec<String> = Vec::new();
+    match fs::read_dir(&notes_path) {
+        Ok(entries) => {
+            for entry in entries {
+                let entry = entry?;
+                if !entry.file_type()?.is_file() {
+                    continue;
+                }
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if !name.starts_with('.') && !is_note_id(&name) {
+                    old_files.push(name);
+                }
+            }
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(err) => return Err(err.into()),
+    }
+    let legacy_indices: Vec<usize> = db
+        .events()
+        .iter()
+        .enumerate()
+        .filter_map(|(index, event)| {
+            let token = event.description.as_deref()?;
+            (!is_note_id(token)).then_some(index)
+        })
+        .collect();
+    if legacy_indices.is_empty() && old_files.is_empty() {
+        return Ok(());
+    }
+
+    create_legacy_backup(db.path(), &notes_path)?;
+
+    for index in legacy_indices {
+        let Some(original) = db.event(index).cloned() else {
+            continue;
+        };
+        let Some(token) = original.description.clone() else {
+            continue;
+        };
+        let mut updated = original;
+        let contents = if safe_legacy_token(&token) {
+            match fs::read(notes_path.join(&token)) {
+                Ok(bytes) => Some(bytes),
+                Err(err) if err.kind() == io::ErrorKind::NotFound => None,
+                Err(err) => {
+                    return Err(err).with_context(|| format!("could not read legacy note {token}"));
+                }
+            }
+        } else {
+            None
+        };
+        let new_file = if let Some(bytes) = contents {
+            let token = save_note(&notes_path, &mut updated, &bytes)
+                .with_context(|| format!("could not migrate note {token}"))?;
+            Some(token)
+        } else {
+            updated.description = None;
+            None
+        };
+        if let Err(err) = db.update(index, updated) {
+            if let Some(token) = new_file {
+                let _ = fs::remove_file(notes_path.join(token));
+            }
+            return Err(err);
+        }
+    }
+
+    let referenced: HashSet<String> = db
+        .events()
+        .iter()
+        .filter_map(|event| event.description.clone())
+        .collect();
+    for name in old_files {
+        if referenced.contains(&name) {
+            continue;
+        }
+        match fs::remove_file(notes_path.join(&name)) {
+            Ok(()) => {}
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => {
+                return Err(err).with_context(|| format!("could not remove legacy note {name}"));
+            }
+        }
+    }
+    Ok(())
 }
 
 pub struct PendingNote {
@@ -292,6 +445,134 @@ mod tests {
         );
         drop(pending);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn backup_dirs(dir: &Path) -> Vec<PathBuf> {
+        let mut dirs: Vec<PathBuf> = fs::read_dir(dir)
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| entry.file_type().map(|t| t.is_dir()).unwrap_or(false))
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.starts_with("backup-"))
+            })
+            .collect();
+        dirs.sort();
+        dirs
+    }
+
+    #[test]
+    fn migration_splits_shared_legacy_note_and_backs_up_once() {
+        let dir = temp_dir("migrate-shared");
+        let path = dir.join("apts");
+        let notes = notes_dir(&path);
+        let mut db = Db::open(&path).unwrap();
+        let date = NaiveDate::from_ymd_opt(2026, 12, 24).unwrap();
+        let mut a = Event::all_day(date, 1, "A");
+        a.description = Some("old-shared".into());
+        db.add(a).unwrap();
+        let mut b = Event::all_day(date, 2, "B");
+        b.description = Some("old-shared".into());
+        db.add(b).unwrap();
+        let plain = Event::all_day(date, 3, "No note");
+        db.add(plain).unwrap();
+        let mut already_uuid = Event::all_day(date, 4, "Already UUID");
+        let existing_id = save_note(&notes, &mut already_uuid, b"uuid text").unwrap();
+        db.add(already_uuid).unwrap();
+        fs::write(notes.join("old-shared"), "same text").unwrap();
+        drop(db);
+
+        let migrated = Db::open(&path).unwrap();
+        let events = migrated.events();
+        let id_a = events[0].description.clone().unwrap();
+        let id_b = events[1].description.clone().unwrap();
+        assert_ne!(id_a, id_b);
+        assert!(uuid_v4_shape(&id_a) && uuid_v4_shape(&id_b));
+        assert_eq!(fs::read_to_string(notes.join(&id_a)).unwrap(), "same text");
+        assert_eq!(fs::read_to_string(notes.join(&id_b)).unwrap(), "same text");
+        assert_eq!(events[2].description, None);
+        assert_eq!(events[3].description.as_deref(), Some(existing_id.as_str()));
+        assert_eq!(
+            fs::read_to_string(notes.join(&existing_id)).unwrap(),
+            "uuid text"
+        );
+        assert!(!notes.join("old-shared").exists());
+
+        let backups = backup_dirs(&dir);
+        assert_eq!(backups.len(), 1);
+        let backup = &backups[0];
+        assert!(backup.join("apts").exists());
+        assert_eq!(
+            fs::read_to_string(backup.join("notes/old-shared")).unwrap(),
+            "same text"
+        );
+        let backup_apts = fs::read_to_string(backup.join("apts")).unwrap();
+        assert!(backup_apts.contains("old-shared"), "{backup_apts}");
+        let backup_files = fs::read_dir(backup.join("notes")).unwrap().count();
+        assert_eq!(backup_files, 2);
+        drop(migrated);
+
+        let before = Db::open(&path).unwrap();
+        let snapshot = before.events().to_vec();
+        let notes_before: Vec<String> = fs::read_dir(&notes)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        drop(before);
+        let after = Db::open(&path).unwrap();
+        assert_eq!(after.events(), snapshot.as_slice());
+        let mut notes_after: Vec<String> = fs::read_dir(&notes)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        let mut notes_before = notes_before;
+        notes_before.sort();
+        notes_after.sort();
+        assert_eq!(notes_after, notes_before);
+        assert_eq!(backup_dirs(&dir).len(), 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn migration_without_legacy_data_is_a_noop() {
+        let dir = temp_dir("migrate-noop");
+        let path = dir.join("apts");
+        let notes = notes_dir(&path);
+        let mut db = Db::open(&path).unwrap();
+        let mut event = sample_event();
+        let id = save_note(&notes, &mut event, b"text").unwrap();
+        db.add(event).unwrap();
+        drop(db);
+        let reopened = Db::open(&path).unwrap();
+        assert_eq!(
+            reopened.events()[0].description.as_deref(),
+            Some(id.as_str())
+        );
+        assert!(backup_dirs(&dir).is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn migration_clears_missing_or_unsafe_legacy_reference() {
+        let dir = temp_dir("migrate-missing");
+        let path = dir.join("apts");
+        let notes = notes_dir(&path);
+        let mut db = Db::open(&path).unwrap();
+        let mut event = sample_event();
+        event.description = Some("../escape".into());
+        db.add(event).unwrap();
+        drop(db);
+        let migrated = Db::open(&path).unwrap();
+        assert_eq!(migrated.events()[0].description, None);
+        assert_eq!(backup_dirs(&dir).len(), 1);
+        drop(migrated);
+        let again = Db::open(&path).unwrap();
+        assert_eq!(again.events()[0].description, None);
+        assert_eq!(backup_dirs(&dir).len(), 1);
+        let _ = fs::remove_dir_all(&dir);
+        let _ = notes;
     }
 
     #[test]
