@@ -1,11 +1,11 @@
 use std::collections::{BTreeMap, HashSet};
 
 use chrono::{Datelike, Duration, NaiveDate, Timelike};
+use ratatui::Frame;
 use ratatui::layout::{Alignment, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, BorderType, Clear, Padding, Paragraph};
-use ratatui::Frame;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -999,7 +999,12 @@ fn render_today(frame: &mut Frame, app: &App, area: Rect) {
             );
         }
     }
-    let text_y = area.y + if can_show_digits { digits.len() as u16 } else { 0 };
+    let text_y = area.y
+        + if can_show_digits {
+            digits.len() as u16
+        } else {
+            0
+        };
     for (index, line) in lines.iter().enumerate() {
         if index as u16 >= area.height {
             break;
@@ -1134,6 +1139,15 @@ fn note_line(line: &NoteLine, base: Style, selection: Option<(usize, usize)>) ->
     Line::from(spans)
 }
 
+fn title_line(text: impl Into<String>) -> Line<'static> {
+    let base = base_style();
+    Line::from(Span::styled(text.into(), base.add_modifier(Modifier::BOLD)))
+}
+
+fn bottom_title_fits(area_width: u16, text: &str) -> bool {
+    UnicodeWidthStr::width(text) <= area_width.saturating_sub(2) as usize
+}
+
 fn render_note_box(
     frame: &mut Frame,
     area: Rect,
@@ -1141,18 +1155,22 @@ fn render_note_box(
     note: &str,
     scroll: usize,
     selection: Option<NoteSelection>,
+    bottom_title: Option<&str>,
 ) {
     if area.width == 0 || area.height == 0 {
         return;
     }
     let base = base_style();
     let title = fit_left(title, area.width.saturating_sub(4) as usize);
-    let block = Block::bordered()
+    let mut block = Block::bordered()
         .border_type(BorderType::Plain)
         .padding(Padding::uniform(1))
         .border_style(base.fg(PALE_GREEN))
         .style(base)
-        .title(Span::styled(title, base.add_modifier(Modifier::BOLD)));
+        .title(title_line(title));
+    if let Some(name) = bottom_title.filter(|name| bottom_title_fits(area.width, name)) {
+        block = block.title_bottom(title_line(name).right_aligned());
+    }
     let inner = note_inner(area);
     let lines: Vec<Line<'static>> = if inner.width > 0 && inner.height > 0 {
         let wrapped = wrap_note(note, inner.width as usize);
@@ -1185,6 +1203,7 @@ fn render_note_panel(frame: &mut Frame, app: &App, layout: UiLayout) {
         .and_then(|key| app.db.event(key.event_index))
         .map(|event| event.summary.as_str())
         .unwrap_or_else(|| i18n::tr(app.locale, Key::NoteTitle));
+    let app_name = crate::app::app_name();
     frame.render_widget(Clear, area);
     render_note_box(
         frame,
@@ -1193,6 +1212,7 @@ fn render_note_panel(frame: &mut Frame, app: &App, layout: UiLayout) {
         &app.note_text,
         app.note_scroll,
         app.note_selection,
+        Some(&app_name),
     );
 }
 
@@ -1210,7 +1230,7 @@ fn render_view(frame: &mut Frame, view: &crate::app::ViewState, area: Rect) {
         height,
     };
     frame.render_widget(Clear, popup);
-    render_note_box(frame, popup, &view.title, &view.note, 0, None);
+    render_note_box(frame, popup, &view.title, &view.note, 0, None, None);
 }
 
 pub fn render(frame: &mut Frame, app: &App) {
@@ -1251,9 +1271,9 @@ mod tests {
     use crate::app::App;
     use crate::db::Db;
     use chrono::NaiveDate;
+    use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use ratatui::buffer::Buffer;
-    use ratatui::Terminal;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -1368,12 +1388,16 @@ mod tests {
             .collect();
         assert_eq!(selected_rows.first().unwrap().kind, RowKind::Border);
         assert_eq!(selected_rows.last().unwrap().kind, RowKind::Border);
-        assert!(selected_rows
-            .iter()
-            .any(|r| r.text.contains("Второй") && r.selected));
-        assert!(!rows
-            .iter()
-            .any(|r| r.day == date(2026, 12, 24) && r.kind == RowKind::Border));
+        assert!(
+            selected_rows
+                .iter()
+                .any(|r| r.text.contains("Второй") && r.selected)
+        );
+        assert!(
+            !rows
+                .iter()
+                .any(|r| r.day == date(2026, 12, 24) && r.kind == RowKind::Border)
+        );
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
@@ -1640,6 +1664,50 @@ mod tests {
         let narrow = buffer_text(&render_to_buffer(&app, 79, 24));
         assert!(!narrow.contains("Заметка второй"), "{narrow}");
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn note_box_bottom_title_uses_title_style_and_drops_when_narrow() {
+        let render_bottom = |width: u16, height: u16, bottom: Option<&str>| {
+            let backend = TestBackend::new(width, height);
+            let mut terminal = Terminal::new(backend).unwrap();
+            terminal
+                .draw(|frame| {
+                    render_note_box(
+                        frame,
+                        Rect::new(0, 0, width, height),
+                        "Note",
+                        "",
+                        0,
+                        None,
+                        bottom,
+                    );
+                })
+                .unwrap();
+            terminal.backend().buffer().clone()
+        };
+        for width in [21, 141] {
+            let buffer = render_bottom(width, 10, Some("ratcal"));
+            let bottom_row: String = (0..width).map(|x| buffer[(x, 9)].symbol()).collect();
+            assert!(bottom_row.contains("ratcal"), "row={bottom_row:?}");
+            let name_column = bottom_row[..bottom_row.find("ratcal").unwrap()]
+                .chars()
+                .count() as u16;
+            assert!(
+                name_column + 6 >= width - 2,
+                "title is not right-aligned: {bottom_row:?}"
+            );
+            let cell = &buffer[(name_column, 9)];
+            assert!(cell.modifier.contains(Modifier::BOLD));
+            let top_cell = &buffer[(1, 0)];
+            assert_eq!(cell.fg, top_cell.fg);
+        }
+        let dropped = render_bottom(7, 5, Some("ratcal"));
+        let dropped_text = buffer_text(&dropped);
+        assert!(!dropped_text.contains("ratcal"), "{dropped_text}");
+        assert!(!bottom_title_fits(7, "ratcal"));
+        assert!(bottom_title_fits(21, "ratcal"));
+        assert!(!bottom_title_fits(21, "ratcal-with-a-long-name"));
     }
 
     #[test]
