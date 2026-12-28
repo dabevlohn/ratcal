@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Local, NaiveDateTime};
@@ -12,6 +12,12 @@ use crate::input;
 use crate::model::Event;
 use crate::note;
 use crate::notes;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Snapshot {
+    apts: Option<(SystemTime, u64)>,
+    notes: Option<(SystemTime, u64)>,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct FireKey {
@@ -27,15 +33,32 @@ struct FireEntry {
 }
 
 struct Worker {
+    db_path: PathBuf,
     command: String,
+    parse: fn(&str) -> Option<i64>,
     events: Vec<Event>,
     /// Notification offset in seconds for each event, indexed like `events`.
     notes: Vec<Option<i64>>,
     fired: HashSet<FireKey>,
+    snapshot: Snapshot,
+}
+
+fn file_stamp(path: &Path) -> Option<(SystemTime, u64)> {
+    let meta = std::fs::metadata(path).ok()?;
+    let modified = meta.modified().ok()?;
+    Some((modified, meta.len()))
+}
+
+fn snapshot_for(db_path: &Path) -> Snapshot {
+    Snapshot {
+        apts: file_stamp(db_path),
+        notes: file_stamp(&notes::notes_dir(db_path)),
+    }
 }
 
 impl Worker {
     fn new(db_path: &Path, command: String, parse: fn(&str) -> Option<i64>) -> Result<Self> {
+        let snapshot = snapshot_for(db_path);
         let db = Db::open(db_path)?;
         let events = db.events().to_vec();
         let notes = events
@@ -43,11 +66,37 @@ impl Worker {
             .map(|event| load_note_seconds(db_path, event, parse))
             .collect();
         Ok(Self {
+            db_path: db_path.to_path_buf(),
             command,
+            parse,
             events,
             notes,
             fired: HashSet::new(),
+            snapshot,
         })
+    }
+
+    fn reload(&mut self) -> Result<()> {
+        let db = Db::open(&self.db_path)?;
+        let events = db.events().to_vec();
+        let notes = events
+            .iter()
+            .map(|event| load_note_seconds(&self.db_path, event, self.parse))
+            .collect();
+        self.events = events;
+        self.notes = notes;
+        Ok(())
+    }
+
+    fn maybe_reload(&mut self) {
+        let current = snapshot_for(&self.db_path);
+        if current == self.snapshot {
+            return;
+        }
+        self.snapshot = current;
+        if self.reload().is_err() {
+            // Keep the last good schedule until the next complete write.
+        }
     }
 
     fn candidates(&self, now: DateTime<Local>) -> Vec<FireEntry> {
@@ -95,6 +144,7 @@ impl Worker {
     }
 
     fn tick(&mut self, now: DateTime<Local>) -> Option<Duration> {
+        self.maybe_reload();
         let entries = self.candidates(now);
         let keys: HashSet<FireKey> = entries.iter().map(|entry| entry.key.clone()).collect();
         self.fired.retain(|key| keys.contains(key));
@@ -426,6 +476,7 @@ pub fn ensure_running(_command: &str) -> Result<()> {
 mod tests {
     use super::*;
     use crate::model::Event;
+    use chrono::Timelike;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -445,6 +496,20 @@ mod tests {
 
     fn marker_command(marker: &Path) -> String {
         format!("printf x >> '{}'", marker.display())
+    }
+
+    fn poll_len(path: &Path, expected: usize, timeout: Duration) -> bool {
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            let len = std::fs::read(path).map(|b| b.len()).unwrap_or(0);
+            if len >= expected {
+                return true;
+            }
+            if std::time::Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     #[test]
@@ -476,14 +541,67 @@ mod tests {
             .and_then(|value| input::parse_duration_test(&value));
         assert_eq!(workers_note, Some(2));
         let mut worker = Worker {
+            db_path: dir.join("apts"),
             command: marker_command(&marker),
+            parse: input::parse_duration_test,
             events: vec![event],
             notes: vec![workers_note],
             fired: HashSet::new(),
+            snapshot: Snapshot {
+                apts: None,
+                notes: None,
+            },
         };
         let stop_at = Local::now() + chrono::Duration::seconds(3);
         worker.run_until(stop_at);
         assert_eq!(std::fs::read(&marker).unwrap(), b"x");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn running_worker_picks_up_new_events_and_does_not_refire_on_edit() {
+        let dir = temp_dir("reload");
+        let db_path = dir.join("apts");
+        let marker = dir.join("marker");
+        let command = marker_command(&marker);
+        let db_path_worker = db_path.clone();
+        let handle = std::thread::spawn(move || {
+            let mut worker =
+                Worker::new(&db_path_worker, command, input::parse_duration_test).unwrap();
+            worker.run_until(Local::now() + chrono::Duration::seconds(6));
+        });
+        std::thread::sleep(Duration::from_millis(100));
+
+        let now = Local::now().naive_local();
+        let start = now.date().and_hms_opt(now.hour(), now.minute(), 0).unwrap();
+        let notes_dir = notes::notes_dir(&db_path);
+        notes::save_note(&notes_dir, "apt-1", b"!0\none").unwrap();
+        let mut db = Db::open(&db_path).unwrap();
+        let mut first = Event::timed_with_duration(start, 3600, "First");
+        first.description = Some("apt-1".into());
+        db.add(first).unwrap();
+        assert!(
+            poll_len(&marker, 1, Duration::from_secs(3)),
+            "first event was not picked up"
+        );
+
+        let now = Local::now().naive_local();
+        let start2 = now.date().and_hms_opt(now.hour(), now.minute(), 0).unwrap();
+        notes::save_note(&notes_dir, "apt-2", b"!0\ntwo").unwrap();
+        let mut second = Event::timed_with_duration(start2, 3600, "Second");
+        second.description = Some("apt-2".into());
+        db.add(second).unwrap();
+        assert!(
+            poll_len(&marker, 2, Duration::from_secs(3)),
+            "second event was not picked up"
+        );
+
+        let mut edited = db.events()[0].clone();
+        edited.summary = "First edited".into();
+        db.update(0, edited).unwrap();
+        std::thread::sleep(Duration::from_millis(1500));
+        assert_eq!(std::fs::read(&marker).unwrap(), b"xx");
+        let _ = handle.join();
         let _ = std::fs::remove_dir_all(&dir);
     }
 
