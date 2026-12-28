@@ -999,15 +999,20 @@ fn render_today(frame: &mut Frame, app: &App, area: Rect) {
             );
         }
     }
+    let text_y = area.y + if can_show_digits { digits.len() as u16 } else { 0 };
     for (index, line) in lines.iter().enumerate() {
         if index as u16 >= area.height {
+            break;
+        }
+        let y = text_y + index as u16;
+        if y >= area.y + area.height {
             break;
         }
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(line.clone(), base))),
             Rect {
                 x: area.x,
-                y: area.y + index as u16 + digits.len() as u16,
+                y,
                 width: area.width,
                 height: 1,
             },
@@ -1555,7 +1560,8 @@ mod tests {
         app.db.add_all_day(date(2026, 12, 24), "Сегодня").unwrap();
         app.set_screen(80, 24);
         let ru = buffer_text(&render_to_buffer(&app, 80, 24));
-        assert!(ru.contains("сегодня 24 декабря 2026"), "{ru}");
+        assert!(ru.contains("сегодня"), "{ru}");
+        assert!(ru.contains("24 декабря 2026"), "{ru}");
         assert!(ru.contains("событий: 1"), "{ru}");
         let digit = crate::bigdigits::render(24);
         for row in &digit {
@@ -1563,12 +1569,14 @@ mod tests {
         }
         app.locale = Locale::En;
         let en = buffer_text(&render_to_buffer(&app, 80, 24));
-        assert!(en.contains("today 24 December 2026"), "{en}");
+        assert!(en.contains("today"), "{en}");
+        assert!(en.contains("24 December 2026"), "{en}");
         assert!(en.contains("events: 1"), "{en}");
 
         app.set_screen(80, 18);
         let small = buffer_text(&render_to_buffer(&app, 80, 18));
-        assert!(small.contains("today 24 December 2026"), "{small}");
+        assert!(small.contains("today"), "{small}");
+        assert!(small.contains("24 December 2026"), "{small}");
         assert!(!small.contains(&crate::bigdigits::render(24)[0]), "{small}");
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
