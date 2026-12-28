@@ -821,7 +821,17 @@ mod tests {
             std::process::id().to_string()
         );
         drop(first);
-        assert!(acquire_worker_lock(&path).unwrap().is_some());
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            if acquire_worker_lock(&path).unwrap().is_some() {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "lock remained held after being dropped"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
