@@ -34,3 +34,4 @@
 - P6: `print_usage()` renders localized `Usage`/`Options`/`Examples` sections with aligned two-column options wrapped to 80 columns, and README.md documents keys, flags, `[ui] middle_width`, `[caldav]`, locale and CalDAV deletion.
 - N0: the note box title style is shared via `title_line`; the bottom-right `app_name()` footer is omitted when its display width exceeds the box interior.
 - N1: the first note line is a notification only when `!<value>` parses through the shared duration parser; a notification-only note is stored as one line without a trailing newline.
+- N0: the note column minimum is 21 cells so the right block (and its footer title) is visible at 80 columns.

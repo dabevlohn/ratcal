@@ -19,7 +19,7 @@ pub const MIN_MIDDLE_WIDTH: u16 = 36;
 pub const MAX_MIDDLE_WIDTH: u16 = 80;
 pub const MIN_WIDTH: u16 = LEFT_WIDTH + MIN_MIDDLE_WIDTH;
 pub const MIN_HEIGHT: u16 = 12;
-const MIN_NOTE_WIDTH: u16 = 22;
+const MIN_NOTE_WIDTH: u16 = 21;
 const MIN_WIDTH_WITH_NOTE: u16 = 80;
 const CALENDAR_HEIGHT: u16 = 10;
 const CALENDAR_MARGIN: u16 = 1;
@@ -96,7 +96,7 @@ pub fn layout_with_width(area: Rect, middle_width: u16) -> UiLayout {
     let requested = middle_width.clamp(MIN_MIDDLE_WIDTH, MAX_MIDDLE_WIDTH);
     let remaining = available.saturating_sub(requested);
     // The note column is hidden below 80 columns and whenever it cannot keep
-    // its 22-column minimum. The middle column never shrinks below 36.
+    // its 21-column minimum. The middle column never shrinks below 36.
     let show_note = main.width >= MIN_WIDTH_WITH_NOTE && remaining >= MIN_NOTE_WIDTH;
     let (middle, note_width) = if show_note {
         (requested, remaining)
@@ -1504,15 +1504,14 @@ mod tests {
             assert_eq!(lay.list.width, width - LEFT_WIDTH, "width {width}");
             assert!(lay.list.width >= MIN_MIDDLE_WIDTH, "width {width}");
         }
-        // At 80 columns the remaining 21 cells are below the 22-cell note
-        // minimum, so the note stays hidden until 81 columns.
+        // At 80 columns the remaining 21 cells meet the 21-cell note minimum.
         let at_80 = layout_with_width(Rect::new(0, 0, 80, 24), DEFAULT_MIDDLE_WIDTH);
-        assert_eq!(at_80.note.width, 0);
-        assert_eq!(at_80.list.width, 80 - LEFT_WIDTH);
+        assert_eq!(at_80.list.width, DEFAULT_MIDDLE_WIDTH);
+        assert_eq!(at_80.note.width, MIN_NOTE_WIDTH);
 
         let at_81 = layout_with_width(Rect::new(0, 0, 81, 24), DEFAULT_MIDDLE_WIDTH);
         assert_eq!(at_81.list.width, DEFAULT_MIDDLE_WIDTH);
-        assert_eq!(at_81.note.width, MIN_NOTE_WIDTH);
+        assert_eq!(at_81.note.width, MIN_NOTE_WIDTH + 1);
 
         let configured_wide = layout_with_width(Rect::new(0, 0, 130, 24), 80);
         assert_eq!(configured_wide.list.width, 80);
@@ -1659,7 +1658,7 @@ mod tests {
 
         app.set_screen(80, 24);
         let at_80 = buffer_text(&render_to_buffer(&app, 80, 24));
-        assert!(!at_80.contains("Заметка второй"), "{at_80}");
+        assert!(at_80.contains("Заметка второй"), "{at_80}");
         app.set_screen(79, 24);
         let narrow = buffer_text(&render_to_buffer(&app, 79, 24));
         assert!(!narrow.contains("Заметка второй"), "{narrow}");
