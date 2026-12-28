@@ -30,14 +30,22 @@ struct FireKey {
 struct FireEntry {
     key: FireKey,
     fire_at: DateTime<Local>,
+    event_index: usize,
+    start: NaiveDateTime,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Reminder {
+    offset_secs: i64,
+    body: String,
 }
 
 struct Worker {
     db_path: PathBuf,
     command: String,
     events: Vec<Event>,
-    /// Notification offset in seconds for each event, indexed like `events`.
-    notes: Vec<Option<i64>>,
+    /// Notification offset and note body for each event, indexed like `events`.
+    reminders: Vec<Option<Reminder>>,
     fired: HashSet<FireKey>,
     snapshot: Snapshot,
 }
@@ -60,15 +68,15 @@ impl Worker {
         let snapshot = snapshot_for(db_path);
         let db = Db::open(db_path)?;
         let events = db.events().to_vec();
-        let notes = events
+        let reminders = events
             .iter()
-            .map(|event| load_note_seconds(db_path, event))
+            .map(|event| load_reminder(db_path, event))
             .collect();
         Ok(Self {
             db_path: db_path.to_path_buf(),
             command,
             events,
-            notes,
+            reminders,
             fired: HashSet::new(),
             snapshot,
         })
@@ -77,12 +85,12 @@ impl Worker {
     fn reload(&mut self) -> Result<()> {
         let db = Db::open(&self.db_path)?;
         let events = db.events().to_vec();
-        let notes = events
+        let reminders = events
             .iter()
-            .map(|event| load_note_seconds(&self.db_path, event))
+            .map(|event| load_reminder(&self.db_path, event))
             .collect();
         self.events = events;
-        self.notes = notes;
+        self.reminders = reminders;
         Ok(())
     }
 
@@ -103,9 +111,10 @@ impl Worker {
         let to = (now + chrono::Duration::hours(24)).date_naive();
         let mut entries = Vec::new();
         for (index, event) in self.events.iter().enumerate() {
-            let Some(notify_secs) = self.notes.get(index).copied().flatten() else {
+            let Some(reminder) = self.reminders.get(index).cloned().flatten() else {
                 continue;
             };
+            let notify_secs = reminder.offset_secs;
             let identity = fire_identity(event, index);
             let starts: Vec<NaiveDateTime> = if event.recurrence.is_some() {
                 crate::recurrence::occurrence_dates(event, from, to)
@@ -134,6 +143,8 @@ impl Worker {
                         notify_secs,
                     },
                     fire_at,
+                    event_index: index,
+                    start,
                 });
             }
         }
@@ -161,12 +172,27 @@ impl Worker {
                 continue;
             }
             self.fired.insert(entry.key.clone());
-            run_command(&self.command);
+            self.fire(entry);
         }
         next_fire.map(|at| {
             let wait = (at - now).to_std().unwrap_or_default();
             wait.min(Duration::from_secs(1))
         })
+    }
+
+    fn fire(&self, entry: &FireEntry) {
+        let Some(event) = self.events.get(entry.event_index) else {
+            return;
+        };
+        let Some(reminder) = self
+            .reminders
+            .get(entry.event_index)
+            .and_then(Option::as_ref)
+        else {
+            return;
+        };
+        let notification = Notification::new(event, entry.start, &reminder.body);
+        run_command(&self.command, &notification);
     }
 
     fn run(&mut self) {
@@ -205,21 +231,64 @@ fn fire_identity(event: &Event, index: usize) -> String {
     format!("idx:{index}")
 }
 
-fn load_note_seconds(db_path: &Path, event: &Event) -> Option<i64> {
+fn load_reminder(db_path: &Path, event: &Event) -> Option<Reminder> {
     let bytes = notes::load_note(&notes::notes_dir(db_path), event).ok()??;
     let text = String::from_utf8_lossy(&bytes);
     let parts = note::parse_note(&text);
     let offset = notify_time::parse_offset(parts.notify.as_deref()?).ok()?;
-    i64::try_from(offset.as_secs()).ok()
+    let offset_secs = i64::try_from(offset.as_secs()).ok()?;
+    Some(Reminder {
+        offset_secs,
+        body: parts.body,
+    })
 }
 
-fn run_command(command: &str) {
+struct Notification {
+    title: String,
+    start_iso: String,
+    body: String,
+    message: String,
+}
+
+impl Notification {
+    fn new(event: &Event, start: NaiveDateTime, body: &str) -> Self {
+        let truncated_body: String = body.chars().take(200).collect();
+        let start_time = start.format("%H:%M");
+        let mut message = format!("{start_time} {}", event.summary);
+        if !truncated_body.is_empty() {
+            message.push('\n');
+            message.push_str(&truncated_body);
+        }
+        Self {
+            title: event.summary.clone(),
+            start_iso: start.format("%Y-%m-%dT%H:%M:%S").to_string(),
+            body: truncated_body,
+            message,
+        }
+    }
+}
+
+fn shell_single_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+fn render_command(command: &str, message: &str) -> String {
+    let quoted = shell_single_quote(message);
+    command.replace("{}", &quoted).replace("{message}", &quoted)
+}
+
+fn run_command(command: &str, notification: &Notification) {
     if command.trim().is_empty() {
         return;
     }
+    let rendered = render_command(command, &notification.message);
     let mut cmd = std::process::Command::new("sh");
     cmd.arg("-c")
-        .arg(command)
+        .arg(rendered)
+        .env("NOTIFY_MESSAGE", &notification.message)
+        .env("EVENT_TITLE", &notification.title)
+        .env("EVENT_START", &notification.start_iso)
+        .env("EVENT_NOTE", &notification.body)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
@@ -516,7 +585,13 @@ mod tests {
         notes::save_note(&notes::notes_dir(&db_path), &mut event, b"!15m\nBody").unwrap();
         db.add(event).unwrap();
         let worker = Worker::new(&db_path, String::new()).unwrap();
-        assert_eq!(worker.notes, vec![Some(900)]);
+        assert_eq!(
+            worker.reminders,
+            vec![Some(Reminder {
+                offset_secs: 900,
+                body: "Body".into()
+            })]
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -532,7 +607,10 @@ mod tests {
             db_path: dir.join("apts"),
             command: marker_command(&marker),
             events: vec![event],
-            notes: vec![Some(0)],
+            reminders: vec![Some(Reminder {
+                offset_secs: 0,
+                body: String::new(),
+            })],
             fired: HashSet::new(),
             snapshot: Snapshot {
                 apts: None,
@@ -591,6 +669,117 @@ mod tests {
         std::thread::sleep(Duration::from_millis(1500));
         assert_eq!(std::fs::read(&marker).unwrap(), b"xx");
         let _ = handle.join();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn notification_payload_contains_start_title_and_truncated_body() {
+        let dir = temp_dir("payload");
+        let start = chrono::NaiveDate::from_ymd_opt(2026, 12, 24)
+            .unwrap()
+            .and_hms_opt(9, 5, 0)
+            .unwrap();
+        let event = Event::timed_with_duration(start, 3600, "Sprint review");
+        let long_body: String = "ж".repeat(500);
+        let notification = Notification::new(&event, start, &long_body);
+        assert_eq!(notification.body.chars().count(), 200);
+        assert_eq!(notification.start_iso, "2026-12-24T09:05:00");
+        assert_eq!(
+            notification.message,
+            format!("09:05 Sprint review\n{}", "ж".repeat(200))
+        );
+        let short = Notification::new(&event, start, "line1\nline2");
+        assert_eq!(short.message, "09:05 Sprint review\nline1\nline2");
+        let no_body = Notification::new(&event, start, "");
+        assert_eq!(no_body.message, "09:05 Sprint review");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fired_command_receives_message_and_environment_variables() {
+        let dir = temp_dir("env");
+        let db_path = dir.join("apts");
+        let output = dir.join("captured");
+        let start = chrono::NaiveDate::from_ymd_opt(2026, 12, 24)
+            .unwrap()
+            .and_hms_opt(10, 0, 0)
+            .unwrap();
+        let mut event = Event::timed_with_duration(start, 3600, "Sprint review");
+        let body: String = "x".repeat(500);
+        notes::save_note(
+            &notes::notes_dir(&db_path),
+            &mut event,
+            format!("!0m\n{body}").as_bytes(),
+        )
+        .unwrap();
+        let mut db = Db::open(&db_path).unwrap();
+        db.add(event).unwrap();
+        let command = format!(
+            r#"printf '%s\n--\n%s\n--\n%s\n--\n%s\n--\n%s' "$NOTIFY_MESSAGE" "$EVENT_TITLE" "$EVENT_START" "$EVENT_NOTE" {{}} > '{}'"#,
+            output.display()
+        );
+        let mut worker = Worker::new(&db_path, command).unwrap();
+        let now = Local.with_ymd_and_hms(2026, 12, 24, 10, 0, 0).unwrap();
+        worker.tick(now);
+        let expected_body = "x".repeat(200);
+        let expected = format!(
+            "10:00 Sprint review\n{expected_body}\n--\nSprint review\n--\n2026-12-24T10:00:00\n--\n{expected_body}\n--\n10:00 Sprint review\n{expected_body}"
+        );
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        loop {
+            if let Ok(text) = std::fs::read_to_string(&output)
+                && text == expected
+            {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "captured: {:?}",
+                std::fs::read_to_string(&output)
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn event_text_is_quoted_when_substituted_into_command() {
+        let dir = temp_dir("injection");
+        let db_path = dir.join("apts");
+        let marker = dir.join("pwned");
+        let summary = format!("a'; touch '{}'; echo '", marker.display());
+        let start = chrono::NaiveDate::from_ymd_opt(2026, 12, 24)
+            .unwrap()
+            .and_hms_opt(10, 0, 0)
+            .unwrap();
+        let event = Event::timed_with_duration(start, 3600, &summary);
+        let command = format!("printf '%s' {{}} > '{}'", dir.join("captured").display());
+        let mut worker = Worker {
+            db_path,
+            command,
+            events: vec![event],
+            reminders: vec![Some(Reminder {
+                offset_secs: 0,
+                body: String::new(),
+            })],
+            fired: HashSet::new(),
+            snapshot: Snapshot {
+                apts: None,
+                notes: None,
+            },
+        };
+        let now = Local.with_ymd_and_hms(2026, 12, 24, 10, 0, 0).unwrap();
+        worker.tick(now);
+        let captured = dir.join("captured");
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while !captured.exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!marker.exists(), "shell injection created the marker file");
+        assert_eq!(
+            std::fs::read_to_string(&captured).unwrap(),
+            format!("10:00 {summary}")
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
