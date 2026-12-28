@@ -135,6 +135,7 @@ fn restore_terminal() {
 fn run() -> Result<()> {
     config::ensure_default()?;
     let cfg = config::load_default()?;
+    worker::ensure_running(&cfg.notify_command)?;
     let db = Db::open_default()?;
     let mut app = App::new(db);
     app.middle_width = cfg.middle_width;

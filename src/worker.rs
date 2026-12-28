@@ -382,6 +382,46 @@ pub fn stop_worker() -> Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
+pub fn ensure_running(command: &str) -> Result<()> {
+    if command.trim().is_empty() {
+        return Ok(());
+    }
+    let db_path = Db::default_path()?;
+    let lock_path = worker_lock_path(&db_path);
+    let file = platform::open_lock(&lock_path)
+        .with_context(|| format!("could not open lock file {}", lock_path.display()))?;
+    if !platform::try_lock(&file)? {
+        return Ok(());
+    }
+    // Release the probe before spawning; the worker takes the real lock.
+    platform::unlock(&file);
+    drop(file);
+
+    let exe = std::env::current_exe()?;
+    let mut cmd = std::process::Command::new(exe);
+    cmd.arg("--worker")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    {
+        use std::os::unix::process::CommandExt;
+        unsafe {
+            cmd.pre_exec(|| {
+                libc::setsid();
+                Ok(())
+            });
+        }
+    }
+    drop(cmd.spawn()?);
+    Ok(())
+}
+
+#[cfg(not(unix))]
+pub fn ensure_running(_command: &str) -> Result<()> {
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -444,6 +484,23 @@ mod tests {
         let stop_at = Local::now() + chrono::Duration::seconds(3);
         worker.run_until(stop_at);
         assert_eq!(std::fs::read(&marker).unwrap(), b"x");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn worker_lock_is_exclusive_and_records_pid() {
+        let dir = temp_dir("lock");
+        let path = worker_lock_path(&dir.join("apts"));
+        let first = acquire_worker_lock(&path).unwrap();
+        assert!(first.is_some());
+        assert!(acquire_worker_lock(&path).unwrap().is_none());
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            std::process::id().to_string()
+        );
+        drop(first);
+        assert!(acquire_worker_lock(&path).unwrap().is_some());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
