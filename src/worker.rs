@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -21,17 +21,17 @@ struct Snapshot {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct FireKey {
-    identity: String,
-    start: NaiveDateTime,
-    notify_secs: i64,
+    event_id: String,
+    occurrence_start: NaiveDateTime,
 }
 
 #[derive(Debug, Clone)]
-struct FireEntry {
+struct Pending {
     key: FireKey,
     fire_at: DateTime<Local>,
-    event_index: usize,
-    start: NaiveDateTime,
+    notify_secs: i64,
+    notification: Notification,
+    order: (usize, NaiveDateTime),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,7 +46,7 @@ struct Worker {
     events: Vec<Event>,
     /// Notification offset and note body for each event, indexed like `events`.
     reminders: Vec<Option<Reminder>>,
-    fired: HashSet<FireKey>,
+    fired: HashMap<FireKey, i64>,
     snapshot: Snapshot,
 }
 
@@ -77,7 +77,7 @@ impl Worker {
             command,
             events,
             reminders,
-            fired: HashSet::new(),
+            fired: HashMap::new(),
             snapshot,
         })
     }
@@ -105,8 +105,7 @@ impl Worker {
         }
     }
 
-    fn candidates(&self, now: DateTime<Local>) -> Vec<FireEntry> {
-        let now_naive = now.naive_local();
+    fn pending(&self, now: DateTime<Local>) -> Vec<Pending> {
         let from = now.date_naive();
         let to = (now + chrono::Duration::hours(24)).date_naive();
         let mut entries = Vec::new();
@@ -115,7 +114,7 @@ impl Worker {
                 continue;
             };
             let notify_secs = reminder.offset_secs;
-            let identity = fire_identity(event, index);
+            let event_id = event_identity(event, index);
             let starts: Vec<NaiveDateTime> = if event.recurrence.is_some() {
                 crate::recurrence::occurrence_dates(event, from, to)
                     .into_iter()
@@ -136,31 +135,39 @@ impl Worker {
                 if fire_at < now - chrono::Duration::seconds(60) {
                     continue;
                 }
-                entries.push(FireEntry {
+                entries.push(Pending {
                     key: FireKey {
-                        identity: identity.clone(),
-                        start,
-                        notify_secs,
+                        event_id: event_id.clone(),
+                        occurrence_start: start,
                     },
                     fire_at,
-                    event_index: index,
-                    start,
+                    notify_secs,
+                    notification: Notification::new(event, start, &reminder.body),
+                    order: (index, start),
                 });
             }
         }
-        let _ = now_naive;
+        entries.sort_by(|a, b| {
+            (a.fire_at, a.order)
+                .cmp(&(b.fire_at, b.order))
+                .then_with(|| a.key.event_id.cmp(&b.key.event_id))
+        });
         entries
     }
 
     fn tick(&mut self, now: DateTime<Local>) -> Option<Duration> {
         self.maybe_reload();
-        let entries = self.candidates(now);
-        let keys: HashSet<FireKey> = entries.iter().map(|entry| entry.key.clone()).collect();
-        self.fired.retain(|key| keys.contains(key));
+        let pending = self.pending(now);
+        let current: HashMap<&FireKey, i64> = pending
+            .iter()
+            .map(|entry| (&entry.key, entry.notify_secs))
+            .collect();
+        self.fired
+            .retain(|key, notify_secs| current.get(key) == Some(notify_secs));
 
         let mut next_fire: Option<DateTime<Local>> = None;
         let stale_before = now - chrono::Duration::seconds(60);
-        for entry in &entries {
+        for entry in &pending {
             if entry.fire_at > now {
                 next_fire = Some(match next_fire {
                     Some(current) => current.min(entry.fire_at),
@@ -168,31 +175,18 @@ impl Worker {
                 });
                 continue;
             }
-            if entry.fire_at < stale_before || self.fired.contains(&entry.key) {
+            if entry.fire_at < stale_before
+                || self.fired.get(&entry.key) == Some(&entry.notify_secs)
+            {
                 continue;
             }
-            self.fired.insert(entry.key.clone());
-            self.fire(entry);
+            self.fired.insert(entry.key.clone(), entry.notify_secs);
+            run_command(&self.command, &entry.notification);
         }
         next_fire.map(|at| {
             let wait = (at - now).to_std().unwrap_or_default();
             wait.min(Duration::from_secs(1))
         })
-    }
-
-    fn fire(&self, entry: &FireEntry) {
-        let Some(event) = self.events.get(entry.event_index) else {
-            return;
-        };
-        let Some(reminder) = self
-            .reminders
-            .get(entry.event_index)
-            .and_then(Option::as_ref)
-        else {
-            return;
-        };
-        let notification = Notification::new(event, entry.start, &reminder.body);
-        run_command(&self.command, &notification);
     }
 
     fn run(&mut self) {
@@ -241,18 +235,24 @@ impl WorkerHarness {
     }
 
     pub fn reload_now(&mut self) -> Result<()> {
-        self.inner.reload()
+        self.inner.reload()?;
+        self.inner.snapshot = snapshot_for(&self.inner.db_path);
+        Ok(())
     }
 }
 
-fn fire_identity(event: &Event, index: usize) -> String {
+fn event_identity(event: &Event, index: usize) -> String {
     if let Some(uid) = &event.uid {
         return format!("uid:{uid}");
     }
     if let Some(token) = notes::event_note_id(event) {
         return format!("note:{token}");
     }
-    format!("idx:{index}")
+    let end = crate::model::add_seconds(event.start, event.duration_secs);
+    format!(
+        "fallback:{}|{}|{}|{}",
+        event.start, end, event.summary, index
+    )
 }
 
 fn load_reminder(db_path: &Path, event: &Event) -> Option<Reminder> {
@@ -267,6 +267,7 @@ fn load_reminder(db_path: &Path, event: &Event) -> Option<Reminder> {
     })
 }
 
+#[derive(Debug, Clone)]
 struct Notification {
     title: String,
     start_iso: String,
@@ -635,7 +636,7 @@ mod tests {
                 offset_secs: 0,
                 body: String::new(),
             })],
-            fired: HashSet::new(),
+            fired: HashMap::new(),
             snapshot: Snapshot {
                 apts: None,
                 notes: None,
@@ -786,7 +787,7 @@ mod tests {
                 offset_secs: 0,
                 body: String::new(),
             })],
-            fired: HashSet::new(),
+            fired: HashMap::new(),
             snapshot: Snapshot {
                 apts: None,
                 notes: None,
