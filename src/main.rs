@@ -27,6 +27,7 @@ mod model;
 mod next;
 mod note;
 mod notes;
+mod notify_time;
 mod recurrence;
 mod ui;
 mod worker;
