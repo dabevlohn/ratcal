@@ -45,3 +45,4 @@
 - FIX root cause: note filenames were derived from mutable event tokens (`apt-<index>` / all-day id), so an event without a note could resolve to a file already owned by another event when indexes shifted or stale references remained.
 - FIX: notes are stored as one UUID v4-named file per event; legacy names are split and migrated once on startup with a `backup-<unix_time>/` copy.
 - T4: worker message is `HH:MM summary` plus a 200-character body; command runs via `sh -c` with `{}`/`{message}` placeholder quoting and `NOTIFY_MESSAGE`, `EVENT_TITLE`, `EVENT_START`, `EVENT_NOTE` env vars.
+- T5: README documents strict offset grammar, legacy migration, worker message, env vars, placeholder quoting and the updated config example; final fmt/clippy/tests clean.
