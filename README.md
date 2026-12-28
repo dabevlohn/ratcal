@@ -2,6 +2,7 @@
 
 Terminal calendar (Rust, ratatui): events, notes, reminders, iCalendar import/export, manual CalDAV sync.
 Data: `$XDG_DATA_HOME/ratcal/` (`apts`, `meta.toml`, `notes/`, `caldav-state.toml`, `worker.lock`).
+Notes live in `notes/` as one UUID-named file per event.
 Config: `$XDG_CONFIG_HOME/ratcal/config.toml`, created as a `0600` template on first use.
 Both directories follow the executable name.
 

@@ -43,3 +43,4 @@
 - N7: the worker snapshots `(mtime, size)` of `apts` and `notes/` once per loop and reloads on any change, pruning fired keys whose `(identity, start, notify)` no longer exists so edited events do not re-fire others; all event/note writers already go through atomic rename (`Db::commit`/`meta::save`/`notes::save_note`).
 - N8: README (60 lines) documents `!` notifications, note format, `[notify] command`, worker lifecycle and `--stop-worker`; usage lists `--stop-worker` in en/ru and hides `--worker`.
 - FIX root cause: note filenames were derived from mutable event tokens (`apt-<index>` / all-day id), so an event without a note could resolve to a file already owned by another event when indexes shifted or stale references remained.
+- FIX: notes are stored as one UUID v4-named file per event; legacy names are split and migrated once on startup with a `backup-<unix_time>/` copy.
