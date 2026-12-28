@@ -857,6 +857,7 @@ dependencies = [
  "chrono",
  "crossterm",
  "dirs",
+ "libc",
  "ratatui",
  "rustls",
  "serde",

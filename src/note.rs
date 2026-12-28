@@ -14,12 +14,18 @@ pub struct NoteParts {
 /// body. The first line is a notification only when the shared duration
 /// parser accepts its value after `!`.
 pub fn parse_note(text: &str) -> NoteParts {
+    parse_note_with(text, parse_duration)
+}
+
+/// Parse using a caller-supplied duration parser (the worker tests inject a
+/// seconds-capable parser; production always uses `parse_note`).
+pub fn parse_note_with(text: &str, parse: fn(&str) -> Option<i64>) -> NoteParts {
     let (first, rest) = match text.split_once('\n') {
         Some((first, rest)) => (first.trim_end_matches('\r'), Some(rest)),
         None => (text.trim_end_matches('\r'), None),
     };
     if let Some(value) = first.strip_prefix('!')
-        && parse_duration(value).is_some()
+        && parse(value).is_some()
     {
         return NoteParts {
             notify: Some(value.to_string()),

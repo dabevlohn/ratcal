@@ -29,6 +29,7 @@ mod note;
 mod notes;
 mod recurrence;
 mod ui;
+mod worker;
 
 use app::App;
 use caldav as cd;

@@ -96,6 +96,9 @@ define_keys! {
     NoteSaveFailed => "could not save note: {}", "не удалось сохранить заметку: {}";
     NoteCopied => "Note copied to clipboard", "Заметка скопирована в буфер обмена";
     NoteCopyFailed => "could not copy note: {}", "не удалось скопировать заметку: {}";
+    WorkerStopped => "Worker stopped (pid {})", "Воркер остановлен (pid {})";
+    WorkerNotRunning => "Worker is not running", "Воркер не запущен";
+    WorkerStopFailed => "could not stop worker: {}", "не удалось остановить воркер: {}";
     ImportReadFailed => "Could not read {}: {}", "Не удалось прочитать {}: {}";
 
     ErrorStartBeforeEnd => "Invalid time: start time must come before end time!", "Недопустимое время: начало должно быть раньше окончания!";
