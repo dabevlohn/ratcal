@@ -98,7 +98,7 @@ fn usage_for(locale: i18n::Locale) -> String {
 
     out.push_str(i18n::tr(locale, Key::UsageOptionsHeading));
     out.push('\n');
-    let options: [(&str, Key); 11] = [
+    let options: [(&str, Key); 12] = [
         ("-i, --import FILE", Key::UsageImport),
         ("-x, --export", Key::UsageExport),
         ("--all", Key::UsageAll),
@@ -108,6 +108,7 @@ fn usage_for(locale: i18n::Locale) -> String {
         ("-n, --next", Key::UsageNext),
         ("--sync", Key::UsageSync),
         ("--dry-run", Key::UsageDryRun),
+        ("--stop-worker", Key::UsageStopWorker),
         ("-h, --help", Key::UsageHelp),
         ("-v, --version", Key::UsageVersion),
     ];
@@ -491,6 +492,7 @@ mod tests {
                 "-n, --next",
                 "--sync",
                 "--dry-run",
+                "--stop-worker",
                 "-h, --help",
                 "-v, --version",
             ] {

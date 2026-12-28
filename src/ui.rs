@@ -1192,6 +1192,7 @@ fn bottom_title_fits(area_width: u16, text: &str) -> bool {
     UnicodeWidthStr::width(text) <= area_width.saturating_sub(2) as usize
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_note_box(
     frame: &mut Frame,
     area: Rect,

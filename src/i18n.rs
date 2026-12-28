@@ -153,6 +153,7 @@ define_keys! {
     UsageDryRun => "with --sync, print the deletion plan without deleting", "с --sync показать план удаления без удаления";
     UsageHelp => "print this help", "показать эту справку";
     UsageVersion => "print version", "показать версию";
+    UsageStopWorker => "stop the background notification worker", "остановить фоновый воркер уведомлений";
 
     CliUnknownOption => "unknown option: {}\n{}", "неизвестный параметр: {}\n{}";
     CliInvalidDate => "invalid date: {}", "недопустимая дата: {}";
