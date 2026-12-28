@@ -25,6 +25,7 @@ mod input;
 mod meta;
 mod model;
 mod next;
+mod note;
 mod notes;
 mod recurrence;
 mod ui;

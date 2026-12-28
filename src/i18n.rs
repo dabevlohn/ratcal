@@ -57,6 +57,7 @@ define_keys! {
     TodayLine => "today                  {} {} {}          events: {}", "сегодня                {} {} {}        событий: {}";
     EventsHeader => " Events", " События";
     NoteTitle => "Note", "Заметка";
+    NotifyLabel => "Notify", "Напоминание";
     HintCalendar => "q Quit Tab Events a Add ^G Today hjkl Move s Sync", "q Выход Tab События a Добавить ^G Сегодня hjkl Ход s Синх.";
     HintEvents => "q Quit Tab Cal. a Add e Edit d Del n Note v View Space Mark i Imp. x Exp. s Sync ↑↓", "q Выход Tab Кал. a Доб. e Изм. d Удал. n Зам. v Вид Space Метка i Имп. x Эксп. s Синх. ↑↓";
     CloseHint => "Esc/q Close", "Esc/q Закрыть";
