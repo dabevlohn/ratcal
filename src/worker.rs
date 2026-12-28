@@ -221,6 +221,30 @@ impl Worker {
     }
 }
 
+/// Test-only harness exposing the worker loop with an explicit clock.
+#[doc(hidden)]
+#[allow(dead_code)]
+pub struct WorkerHarness {
+    inner: Worker,
+}
+
+#[allow(dead_code)]
+impl WorkerHarness {
+    pub fn new(db_path: &Path, command: String) -> Result<Self> {
+        Ok(Self {
+            inner: Worker::new(db_path, command)?,
+        })
+    }
+
+    pub fn tick_at(&mut self, now: DateTime<Local>) -> Option<Duration> {
+        self.inner.tick(now)
+    }
+
+    pub fn reload_now(&mut self) -> Result<()> {
+        self.inner.reload()
+    }
+}
+
 fn fire_identity(event: &Event, index: usize) -> String {
     if let Some(uid) = &event.uid {
         return format!("uid:{uid}");
