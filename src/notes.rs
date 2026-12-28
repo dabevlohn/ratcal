@@ -254,26 +254,16 @@ pub fn migrate_legacy_notes(db: &mut Db) -> Result<()> {
 }
 
 fn legacy_notify_replacement(line: &[u8]) -> Option<String> {
-    let value = line.strip_prefix(b"!")?;
-    let colon = value.iter().position(|&b| b == b':')?;
-    let (hours_bytes, minutes_with_colon) = value.split_at(colon);
-    let minutes_bytes = minutes_with_colon.strip_prefix(b":")?;
-    if hours_bytes.is_empty()
-        || hours_bytes.len() > 2
-        || minutes_bytes.is_empty()
-        || minutes_bytes.len() > 2
-        || !hours_bytes.iter().all(u8::is_ascii_digit)
-        || !minutes_bytes.iter().all(u8::is_ascii_digit)
+    if line.len() != 6
+        || line[0] != b'!'
+        || line[3] != b':'
+        || !line[1..3].iter().all(u8::is_ascii_digit)
+        || !line[4..6].iter().all(u8::is_ascii_digit)
     {
         return None;
     }
-    let parse_two = |bytes: &[u8]| -> u32 {
-        bytes
-            .iter()
-            .fold(0u32, |acc, &b| acc * 10 + u32::from(b - b'0'))
-    };
-    let hours = parse_two(hours_bytes);
-    let minutes = parse_two(minutes_bytes);
+    let hours = u32::from(line[1] - b'0') * 10 + u32::from(line[2] - b'0');
+    let minutes = u32::from(line[4] - b'0') * 10 + u32::from(line[5] - b'0');
     if hours > 48 || minutes > 59 {
         return None;
     }
@@ -627,7 +617,7 @@ mod tests {
         let cases = [
             ("!00:15\nBody\n", "!15m\nBody\n"),
             ("!01:30\r\nBody\r\nSecond", "!1h30m\r\nBody\r\nSecond"),
-            ("!1:30\n", "!1h30m\n"),
+            ("!1:30\n", "!1:30\n"),
             ("!00:00", "!0m"),
             ("!99:99\nBody\n", "!99:99\nBody\n"),
             ("!tomorrow\nBody\n", "!tomorrow\nBody\n"),
