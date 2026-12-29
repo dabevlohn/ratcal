@@ -47,3 +47,12 @@
 - T4: worker message is `HH:MM summary` plus a 200-character body; command runs via `sh -c` with `{}`/`{message}` placeholder quoting and `NOTIFY_MESSAGE`, `EVENT_TITLE`, `EVENT_START`, `EVENT_NOTE` env vars.
 - T5: README documents strict offset grammar, legacy migration, worker message, env vars, placeholder quoting and the updated config example; final fmt/clippy/tests clean.
 - FIX2 root cause: fire entries were rebuilt each tick and deduplicated by `(identity, start, offset)` without an explicit per-event pending key, so events with the same fired identity could suppress one another instead of each having its own notification entry.
+- O1: the TUI caches `DisplayRow`s keyed by selection, day, width, locale,
+  marked keys and `Db` generation; selection probing uses one-day occurrences
+  and rendering materializes only visible rows (`ui::render` 18 -> 0.6 ms at
+  10k, navigation+draw 51 -> 17 ms).
+- O2: legacy notification migration reads only an 8-byte prefix per note and
+  reads the full file only when a `!HH:MM` rewrite is needed.
+- S1: legacy migration backups are `0700` directories with `0600` files copied
+  through `create_new`; worker `{}`/`{message}` substitution is single-pass so
+  inserted message text is never rescanned.
