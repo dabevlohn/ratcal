@@ -299,7 +299,24 @@ fn shell_single_quote(value: &str) -> String {
 
 fn render_command(command: &str, message: &str) -> String {
     let quoted = shell_single_quote(message);
-    command.replace("{}", &quoted).replace("{message}", &quoted)
+    let mut out = String::with_capacity(command.len() + quoted.len());
+    let mut rest = command;
+    while let Some(open) = rest.find('{') {
+        out.push_str(&rest[..open]);
+        let candidate = &rest[open..];
+        if let Some(after) = candidate.strip_prefix("{}") {
+            out.push_str(&quoted);
+            rest = after;
+        } else if let Some(after) = candidate.strip_prefix("{message}") {
+            out.push_str(&quoted);
+            rest = after;
+        } else {
+            out.push('{');
+            rest = &candidate[1..];
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 fn run_command(command: &str, notification: &Notification) {
@@ -765,6 +782,24 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn placeholders_expand_once_without_rescanning_message() {
+        let message = "A {message} {} B";
+        let quoted = shell_single_quote(message);
+        assert_eq!(
+            render_command("echo {message} {}", message),
+            format!("echo {quoted} {quoted}")
+        );
+        assert_eq!(
+            render_command("echo {other} {}", message),
+            format!("echo {{other}} {quoted}")
+        );
+        assert_eq!(
+            render_command("echo {message}", message),
+            format!("echo {quoted}")
+        );
     }
 
     #[test]

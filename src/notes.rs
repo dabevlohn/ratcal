@@ -113,8 +113,43 @@ fn safe_legacy_token(token: &str) -> bool {
         && !token.contains('\0')
 }
 
+fn create_private_dir(path: &Path) -> io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+fn copy_file_private(src: &Path, dst: &Path) -> io::Result<()> {
+    let mut input = fs::File::open(src)?;
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut output = options.open(dst)?;
+    io::copy(&mut input, &mut output)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(dst, fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(())
+}
+
 fn copy_dir_all(src: &Path, dst: &Path) -> io::Result<()> {
-    fs::create_dir_all(dst)?;
+    create_private_dir(dst)?;
     for entry in fs::read_dir(src)? {
         let entry = entry?;
         let file_type = entry.file_type()?;
@@ -122,7 +157,7 @@ fn copy_dir_all(src: &Path, dst: &Path) -> io::Result<()> {
         if file_type.is_dir() {
             copy_dir_all(&entry.path(), &target)?;
         } else if file_type.is_file() {
-            fs::copy(entry.path(), target)?;
+            copy_file_private(&entry.path(), &target)?;
         }
     }
     Ok(())
@@ -137,21 +172,32 @@ fn create_legacy_backup(db_path: &Path, notes_path: &Path) -> Result<PathBuf> {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    let mut backup = data_dir.join(format!("backup-{secs}"));
-    let mut suffix = 1u32;
-    while backup.exists() {
-        backup = data_dir.join(format!("backup-{secs}-{suffix}"));
-        suffix += 1;
-    }
-    fs::create_dir_all(&backup)
-        .with_context(|| format!("could not create backup {}", backup.display()))?;
+    fs::create_dir_all(data_dir)
+        .with_context(|| format!("could not create data directory {}", data_dir.display()))?;
+    let mut suffix = 0u32;
+    let backup = loop {
+        let name = if suffix == 0 {
+            format!("backup-{secs}")
+        } else {
+            format!("backup-{secs}-{suffix}")
+        };
+        let candidate = data_dir.join(name);
+        match create_private_dir(&candidate) {
+            Ok(()) => break candidate,
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => suffix += 1,
+            Err(err) => {
+                return Err(err)
+                    .with_context(|| format!("could not create backup {}", candidate.display()));
+            }
+        }
+    };
     if db_path.exists() {
-        fs::copy(db_path, backup.join("apts"))
+        copy_file_private(db_path, &backup.join("apts"))
             .with_context(|| format!("could not back up {}", db_path.display()))?;
     }
     let meta = crate::meta::meta_path(db_path);
     if meta.exists() {
-        fs::copy(&meta, backup.join("meta.toml"))
+        copy_file_private(&meta, &backup.join("meta.toml"))
             .with_context(|| format!("could not back up {}", meta.display()))?;
     }
     if notes_path.exists() {
@@ -711,6 +757,38 @@ mod tests {
         let second = create_legacy_backup(&path, &notes).unwrap();
         assert_ne!(first, second);
         assert!(first.exists() && second.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn legacy_backups_are_private_even_for_public_sources() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = temp_dir("backup-private");
+        let path = dir.join("apts");
+        let notes = notes_dir(&path);
+        fs::create_dir_all(&notes).unwrap();
+        fs::write(&path, "apts").unwrap();
+        let meta = crate::meta::meta_path(&path);
+        fs::write(&meta, "meta").unwrap();
+        let note = notes.join(new_note_id());
+        fs::write(&note, "note").unwrap();
+        for file in [&path, &meta, &note] {
+            fs::set_permissions(file, fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        fs::set_permissions(&notes, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let backup = create_legacy_backup(&path, &notes).unwrap();
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&backup), 0o700);
+        assert_eq!(mode(&backup.join("notes")), 0o700);
+        assert_eq!(mode(&backup.join("apts")), 0o600);
+        assert_eq!(mode(&backup.join("meta.toml")), 0o600);
+        assert_eq!(
+            mode(&backup.join("notes").join(note.file_name().unwrap())),
+            0o600
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 
