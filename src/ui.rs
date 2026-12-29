@@ -695,7 +695,7 @@ pub fn build_rows_marked(
             let mut date = occurrence.start.date().max(from);
             let end = last.min(to);
             while date <= end {
-                by_day.entry(date).or_default().push(occurrence.clone());
+                by_day.entry(date).or_default().push(occurrence);
                 let Some(next) = date.succ_opt() else {
                     break;
                 };
@@ -1087,15 +1087,11 @@ fn render_events(frame: &mut Frame, app: &App, layout: UiLayout) {
     if layout.list.width == 0 || layout.list.height == 0 {
         return;
     }
-    let rows = build_rows_marked(
-        &app.db,
-        app.selected_day,
-        app.selected_occ,
-        layout.list.width,
-        &app.marked,
-        app.locale,
-    );
-    let lines: Vec<Line> = rows
+    let rows = app.rows_for_width(layout.list.width);
+    let height = layout.list.height as usize;
+    let scroll = app.scroll.min(rows.len().saturating_sub(height));
+    let end = (scroll + height).min(rows.len());
+    let lines: Vec<Line> = rows[scroll..end]
         .iter()
         .map(|row| {
             let mut style = base;
@@ -1107,11 +1103,7 @@ fn render_events(frame: &mut Frame, app: &App, layout: UiLayout) {
             Line::from(Span::styled(row.text.clone(), style))
         })
         .collect();
-    let scroll = app.scroll.min(u16::MAX as usize) as u16;
-    frame.render_widget(
-        Paragraph::new(Text::from(lines)).scroll((scroll, 0)),
-        layout.list,
-    );
+    frame.render_widget(Paragraph::new(Text::from(lines)), layout.list);
 }
 
 fn tail_fit(text: &str, width: usize) -> String {

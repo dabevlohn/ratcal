@@ -11,7 +11,7 @@ use crate::apts::{encode_apts, parse_apts};
 use crate::model::{Event, ItemKind};
 use crate::recurrence::occurrence_dates;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Occurrence {
     pub event_index: usize,
     pub occurrence_date: NaiveDate,
@@ -24,6 +24,7 @@ pub struct Occurrence {
 pub struct Db {
     path: PathBuf,
     events: Vec<Event>,
+    generation: u64,
 }
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -41,7 +42,11 @@ impl Db {
             }
         };
         crate::meta::load(&path, &mut events)?;
-        let mut db = Self { path, events };
+        let mut db = Self {
+            path,
+            events,
+            generation: 0,
+        };
         crate::notes::migrate_legacy_notes(&mut db)?;
         crate::notes::migrate_legacy_notify_lines(db.path())?;
         Ok(db)
@@ -61,6 +66,11 @@ impl Db {
 
     pub fn events(&self) -> &[Event] {
         &self.events
+    }
+
+    /// Monotonic mutation counter used by UI row caches.
+    pub fn generation(&self) -> u64 {
+        self.generation
     }
 
     pub fn event(&self, index: usize) -> Option<&Event> {
@@ -196,6 +206,7 @@ impl Db {
         write_atomic(&self.path, &encode_apts(&candidate)?)?;
         crate::meta::save(&self.path, &candidate)?;
         self.events = candidate;
+        self.generation = self.generation.wrapping_add(1);
         Ok(())
     }
 
@@ -242,6 +253,31 @@ impl Db {
                     b.start,
                     &eb.summary,
                     b.event_index,
+                ))
+        });
+        result
+    }
+
+    /// Occurrences intersecting `day` in the same order used by the event
+    /// list, including multi-day occurrences that started earlier.
+    pub fn occurrences_for_day(&self, day: NaiveDate) -> Vec<Occurrence> {
+        let mut result = self.occurrences_between(day, day);
+        result.sort_by(|a, b| {
+            let ea = &self.events[a.event_index];
+            let eb = &self.events[b.event_index];
+            (
+                !ea.is_all_day(),
+                a.start.time(),
+                &ea.summary,
+                a.event_index,
+                a.occurrence_date,
+            )
+                .cmp(&(
+                    !eb.is_all_day(),
+                    b.start.time(),
+                    &eb.summary,
+                    b.event_index,
+                    b.occurrence_date,
                 ))
         });
         result
@@ -396,6 +432,7 @@ mod tests {
         let mut broken = Db {
             path: bad_path,
             events: before.clone(),
+            generation: 0,
         };
         let err = broken.add(Event::all_day(
             NaiveDate::from_ymd_opt(2026, 1, 2).unwrap(),

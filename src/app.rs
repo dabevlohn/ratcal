@@ -1,6 +1,8 @@
+use std::cell::RefCell;
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use chrono::{Local, NaiveDate, NaiveDateTime};
 use crossterm::event::{
@@ -59,7 +61,7 @@ pub enum Focus {
     Events,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct OccKey {
     pub event_index: usize,
     pub occurrence_date: NaiveDate,
@@ -189,6 +191,17 @@ pub struct App {
     sync_requested: bool,
     pub locale: Locale,
     pub middle_width: u16,
+    rows_cache: RefCell<Option<(RowsKey, Rc<Vec<ui::DisplayRow>>)>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RowsKey {
+    selected_day: NaiveDate,
+    selected_occ: Option<OccKey>,
+    width: u16,
+    locale: Locale,
+    marked: Vec<OccKey>,
+    db_generation: u64,
 }
 
 impl App {
@@ -220,6 +233,7 @@ impl App {
             sync_requested: false,
             locale: i18n::current(),
             middle_width: ui::DEFAULT_MIDDLE_WIDTH,
+            rows_cache: RefCell::new(None),
         };
         app.sync_selection(false);
         app.ensure_visible();
@@ -240,17 +254,43 @@ impl App {
         }
     }
 
-    fn list_rows(&self) -> (Vec<ui::DisplayRow>, usize) {
-        let lay = ui::layout_with_width(self.screen, self.middle_width);
-        let rows = ui::build_rows_marked(
+    pub(crate) fn rows_for_width(&self, width: u16) -> Rc<Vec<ui::DisplayRow>> {
+        let mut marked: Vec<OccKey> = self.marked.iter().copied().collect();
+        marked.sort_unstable();
+        let key = RowsKey {
+            selected_day: self.selected_day,
+            selected_occ: self.selected_occ,
+            width,
+            locale: self.locale,
+            marked,
+            db_generation: self.db.generation(),
+        };
+        {
+            let cache = self.rows_cache.borrow();
+            if let Some((cached_key, rows)) = cache.as_ref()
+                && cached_key == &key
+            {
+                return Rc::clone(rows);
+            }
+        }
+        let rows = Rc::new(ui::build_rows_marked(
             &self.db,
             self.selected_day,
             self.selected_occ,
-            lay.list.width,
+            width,
             &self.marked,
             self.locale,
-        );
-        (rows, lay.list.height as usize)
+        ));
+        *self.rows_cache.borrow_mut() = Some((key, Rc::clone(&rows)));
+        rows
+    }
+
+    fn list_rows(&self) -> (Rc<Vec<ui::DisplayRow>>, usize) {
+        let lay = ui::layout_with_width(self.screen, self.middle_width);
+        (
+            self.rows_for_width(lay.list.width),
+            lay.list.height as usize,
+        )
     }
 
     fn sync_note_cache(&mut self) {
@@ -274,11 +314,15 @@ impl App {
     }
 
     fn sync_selection(&mut self, keep_existing: bool) {
-        let (rows, _) = self.list_rows();
-        let entries: Vec<OccKey> = rows
-            .iter()
-            .filter(|r| r.day == self.selected_day && r.kind == RowKind::Item)
-            .filter_map(|r| r.occurrence)
+        let entries: Vec<OccKey> = self
+            .db
+            .occurrences_for_day(self.selected_day)
+            .into_iter()
+            .map(|occurrence| OccKey {
+                event_index: occurrence.event_index,
+                occurrence_date: occurrence.occurrence_date,
+                display_date: self.selected_day,
+            })
             .collect();
         let keep = keep_existing
             && self
@@ -530,7 +574,7 @@ impl App {
     }
 
     fn move_occurrence_selection(&mut self, forward: bool) {
-        let (rows, _) = self.list_rows();
+        let rows = self.list_rows().0;
         let entries: Vec<OccKey> = rows
             .iter()
             .filter(|r| r.kind == RowKind::Item)
@@ -1540,7 +1584,7 @@ impl App {
                 if contains(lay.list, mouse.column, mouse.row) {
                     let row_in_view = (mouse.row - lay.list.y) as usize;
                     let row_idx = self.scroll + row_in_view;
-                    let (rows, _) = self.list_rows();
+                    let rows = self.list_rows().0;
                     let Some(row) = rows.get(row_idx).cloned() else {
                         return;
                     };
@@ -2282,6 +2326,29 @@ mod tests {
         assert!(matches!(app.mode, Mode::View(_)));
         press(&mut app, KeyCode::Esc);
         assert!(app.mode.is_normal());
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn cached_rows_refresh_after_db_and_mark_changes() {
+        let (mut app, path) = test_app("row-cache");
+        app.db.add_all_day(date(2026, 12, 24), "One").unwrap();
+        app.set_selected_day(date(2026, 12, 24));
+        let first = app.rows_for_width(40);
+        assert!(first.iter().any(|row| row.text.contains("One")));
+
+        app.db.add_all_day(date(2026, 12, 24), "Two").unwrap();
+        let second = app.rows_for_width(40);
+        assert!(second.iter().any(|row| row.text.contains("Two")));
+
+        let selected = app.selected_occ.unwrap();
+        app.marked.insert(selected);
+        let marked = app.rows_for_width(40);
+        assert!(
+            marked
+                .iter()
+                .any(|row| { row.occurrence == Some(selected) && row.text.contains('✓') })
+        );
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
