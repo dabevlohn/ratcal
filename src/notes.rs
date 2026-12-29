@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::env;
 use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -288,6 +288,25 @@ fn rewrite_legacy_notify_first_line(bytes: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// Inspect only the first bytes of a note file and return whether it can start
+/// with a legacy `!HH:MM` notification line. This keeps ordinary notes from
+/// being read in full on every database open.
+fn has_legacy_notify_prefix(path: &Path) -> io::Result<bool> {
+    let file = fs::File::open(path)?;
+    let mut prefix = Vec::with_capacity(8);
+    file.take(8).read_to_end(&mut prefix)?;
+    if prefix.len() < 6 || legacy_notify_replacement(&prefix[..6]).is_none() {
+        return Ok(false);
+    }
+    let line_end = match prefix.get(6) {
+        None => true,
+        Some(b'\n') => true,
+        Some(b'\r') => prefix.get(7).is_none() || prefix.get(7) == Some(&b'\n'),
+        Some(_) => false,
+    };
+    Ok(line_end)
+}
+
 /// Rewrite legacy `!HH:MM` notification lines into the strict canonical
 /// offset syntax while preserving the remaining bytes and line endings.
 pub fn migrate_legacy_notify_lines(apts_path: &Path) -> Result<()> {
@@ -305,6 +324,11 @@ pub fn migrate_legacy_notify_lines(apts_path: &Path) -> Result<()> {
         }
         let name = entry.file_name().to_string_lossy().into_owned();
         if !is_note_id(&name) {
+            continue;
+        }
+        if !has_legacy_notify_prefix(&entry.path())
+            .with_context(|| format!("could not read note {name} during migration"))?
+        {
             continue;
         }
         let bytes = fs::read(entry.path())
@@ -619,6 +643,8 @@ mod tests {
             ("!01:30\r\nBody\r\nSecond", "!1h30m\r\nBody\r\nSecond"),
             ("!1:30\n", "!1:30\n"),
             ("!00:00", "!0m"),
+            ("!00:15\r", "!15m\r"),
+            ("!00:15\rBody", "!00:15\rBody"),
             ("!99:99\nBody\n", "!99:99\nBody\n"),
             ("!tomorrow\nBody\n", "!tomorrow\nBody\n"),
             ("!1h2m\nBody", "!1h2m\nBody"),
