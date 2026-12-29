@@ -148,3 +148,54 @@
 4. Артефакты замеров и `perf.data` лежат вне репозитория в
    `/tmp/opencode/rcal-profile/` (`results/after-*.txt`, `perf.data`, `perf-sync.data`,
    `perf-sync-after.data`); в проект добавлены только отчёты и изменения кода.
+
+## Follow-up profiling round (2026-12-29)
+
+Baseline: `3bbcc34` (before the follow-up optimizations); final code after
+`33d055c`, `c5c075c`, and `0e4dec0`. Same host and release-with-debug-symbols
+setup; the updated harness lives in `/tmp/opencode/rcal-profile-current`
+(including new `ui1k`, `ui10k`, `notes1k`, and `notes5k` scenarios).
+
+### Results
+
+| Scenario (10 000 events) | Before, ms | After, ms | Change |
+|---|---:|---:|---:|
+| `build_rows_marked(80)` | 16.26 | 16.34 | ~1x (unchanged hot path) |
+| `occurrences_between` +/-370d | 7.97 | 8.40 | noise |
+| `ui::render` 100x30 | 17.97 | 0.63 | ~28x faster |
+| `App::set_selected_day` | 32.59 | 15.86 | ~2.1x faster |
+| navigation + draw | 50.73 | 17.41 | ~2.9x faster |
+
+At 1 000 events: `ui::render` 2.16 -> 0.12 ms, `App::set_selected_day`
+3.55 -> 1.77 ms, navigation + draw 5.80 -> 1.95 ms.
+
+`Db::open` with 1 000 / 5 000 UUID notes (370-byte bodies, no legacy lines):
+4.45 -> 3.77 ms and 21.93 -> 19.08 ms (about 1.1–1.2x faster; the saving grows
+with note size because non-legacy notes are no longer read in full).
+
+### Confirmed hot spots and fixes
+
+1. **Repeated full row builds and full-row line allocation in the TUI.**
+   - Before: each navigation built all ~21k `DisplayRow`s twice
+     (`sync_selection` + `ensure_visible`), and every frame rebuilt rows again
+     and converted all rows to `ratatui::Line`s before clipping to the viewport.
+   - Fix: `Db` now tracks a monotonic `generation`; `App` caches `DisplayRow`s
+     keyed by selected day/occurrence, column width, locale, sorted marked set,
+     and DB generation. Selection probing uses the new
+     `Db::occurrences_for_day` (one day, not a +/-370-day row build), and
+     `render_events` materializes only the visible row slice.
+   - Remaining cost: each navigation still rebuilds rows once (~16 ms at 10k)
+     because day grouping/sorting and row text are materialized eagerly.
+     A future lazy/day-indexed row model could avoid even that.
+
+2. **Notification-line migration read every note file in full on every open.**
+   - Before: `migrate_legacy_notify_lines` called `fs::read` on every UUID note
+     during `Db::open` (including worker reloads) to check for a legacy `!HH:MM`
+     first line.
+   - Fix: only the first 8 bytes are read until a legacy prefix is detected;
+     full files are read only when a rewrite is actually needed.
+   - Measured effect is modest for small cached notes and scales with note size.
+
+Validation: `cargo fmt --check`, `cargo clippy -q --all-targets`,
+`cargo test -q` (159 lib tests, 2 dynamic-path integration tests, 10 worker
+integration tests) all pass.

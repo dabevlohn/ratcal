@@ -184,3 +184,34 @@ cargo audit                                       # 0 vuln, 1 allowed warning (c
 /tmp/opencode/rcal-profile probe                  # все panic = false
 /tmp/opencode/rcal-profile fuzz                   # fuzz ok
 ```
+
+## Follow-up audit: UUID notes and notification worker (2026-12-29)
+
+Scope: code added/changed since the baseline audit, especially UUID note
+storage/migration (`src/notes.rs`) and reminder execution/scheduling
+(`src/worker.rs`), plus dependency status. Existing controls from SEC-01..09
+were re-reviewed and remain in place.
+
+### New findings
+
+| ID | Severity | Location | Scenario and impact | Fix / test | Status |
+|---|---|---|---|---|---|
+| SEC-10 | Low | `notes.rs:create_legacy_backup`, `copy_dir_all` | Legacy backup directories were created with default umask and `fs::copy` preserved source modes, so backup copies of old `0644` notes/calendar files could remain readable by other local users. | Create backup dirs `0700` with `DirBuilder::mode`/`set_permissions` and copy files with `create_new` + `0600`; `legacy_backups_are_private_even_for_public_sources`. | fixed |
+| SEC-11 | Low | `worker.rs:render_command` | Two sequential `str::replace` passes (`{}` then `{message}`) could rescan an inserted message and expand literal `{message}` text inside it. Single-quote escaping kept shell injection blocked, but notification text could be corrupted/unexpectedly expanded. | Single-pass placeholder scanner over the original command template; `placeholders_expand_once_without_rescanning_message`; existing shell-injection test still passes. | fixed |
+| SEC-12 | Info | `Cargo.lock` | `cargo audit` scans 183 dependencies: no vulnerabilities; same accepted unmaintained warning `chrono 0.4.46` (`RUSTSEC-2026-0543`, no fixed release). | Keep tracked for a future date/time migration. | accepted |
+
+### Re-verified controls
+
+- UUID note references are validated as canonical lowercase UUID v4 before any
+  filesystem join; temporary note files still use `create_new` + `0600`.
+- Worker notification placeholders remain safely single-quoted and event
+  details are passed to the command through the environment without shell
+  interpolation. `stdin`/`stdout`/`stderr` stay detached to `/dev/null`.
+- Worker lock file remains `0600` and the worker lock/PID access is scoped to
+  the user's data directory (`flock`/`kill` are narrow libc wrappers).
+- Legacy migration now fails safely through private backup/copy paths and
+  leaves no partial backups on copy errors.
+
+Audit validation: `cargo audit` (1 allowed `chrono` warning only),
+`cargo fmt --check`, `cargo clippy -q --all-targets`, and `cargo test -q`
+(159 lib, 2 dynamic-path, 10 worker integration tests) pass.

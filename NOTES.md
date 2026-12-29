@@ -42,3 +42,18 @@
 - N6: the TUI probes `worker.lock` non-blocking and spawns `<exe> --worker` in a new session with null stdio only when `notify.command` is set; the worker itself also takes the lock non-blocking, writes its PID, and keeps the lock for life.
 - N7: the worker snapshots `(mtime, size)` of `apts` and `notes/` once per loop and reloads on any change, pruning fired keys whose `(identity, start, notify)` no longer exists so edited events do not re-fire others; all event/note writers already go through atomic rename (`Db::commit`/`meta::save`/`notes::save_note`).
 - N8: README (60 lines) documents `!` notifications, note format, `[notify] command`, worker lifecycle and `--stop-worker`; usage lists `--stop-worker` in en/ru and hides `--worker`.
+- FIX root cause: note filenames were derived from mutable event tokens (`apt-<index>` / all-day id), so an event without a note could resolve to a file already owned by another event when indexes shifted or stale references remained.
+- FIX: notes are stored as one UUID v4-named file per event; legacy names are split and migrated once on startup with a `backup-<unix_time>/` copy.
+- T4: worker message is `HH:MM summary` plus a 200-character body; command runs via `sh -c` with `{}`/`{message}` placeholder quoting and `NOTIFY_MESSAGE`, `EVENT_TITLE`, `EVENT_START`, `EVENT_NOTE` env vars.
+- T5: README documents strict offset grammar, legacy migration, worker message, env vars, placeholder quoting and the updated config example; final fmt/clippy/tests clean.
+- FIX2 root cause: fire entries were rebuilt each tick and deduplicated by `(identity, start, offset)` without an explicit per-event pending key, so events with the same fired identity could suppress one another instead of each having its own notification entry.
+- O1: the TUI caches `DisplayRow`s keyed by selection, day, width, locale,
+  marked keys and `Db` generation; selection probing uses one-day occurrences
+  and rendering materializes only visible rows (`ui::render` 18 -> 0.6 ms at
+  10k, navigation+draw 51 -> 17 ms).
+- O2: legacy notification migration reads only an 8-byte prefix per note and
+  reads the full file only when a `!HH:MM` rewrite is needed.
+- S1: legacy migration backups are `0700` directories with `0600` files copied
+  through `create_new`; worker `{}`/`{message}` substitution is single-pass so
+  inserted message text is never rescanned.
+- F1: first-run config template now includes an active `[notify]` block with the recommended `notify-send` command; `--worker` on missing config creates the template and reports it instead of exiting silently, and reports an empty `[notify] command`; CLI errors preserve multiline usage output.

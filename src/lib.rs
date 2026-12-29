@@ -14,6 +14,7 @@ pub mod model;
 pub mod next;
 pub mod note;
 pub mod notes;
+pub mod notify_time;
 pub mod recurrence;
 pub mod ui;
 pub mod worker;

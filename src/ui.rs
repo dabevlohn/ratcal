@@ -695,7 +695,7 @@ pub fn build_rows_marked(
             let mut date = occurrence.start.date().max(from);
             let end = last.min(to);
             while date <= end {
-                by_day.entry(date).or_default().push(occurrence.clone());
+                by_day.entry(date).or_default().push(occurrence);
                 let Some(next) = date.succ_opt() else {
                     break;
                 };
@@ -1087,15 +1087,11 @@ fn render_events(frame: &mut Frame, app: &App, layout: UiLayout) {
     if layout.list.width == 0 || layout.list.height == 0 {
         return;
     }
-    let rows = build_rows_marked(
-        &app.db,
-        app.selected_day,
-        app.selected_occ,
-        layout.list.width,
-        &app.marked,
-        app.locale,
-    );
-    let lines: Vec<Line> = rows
+    let rows = app.rows_for_width(layout.list.width);
+    let height = layout.list.height as usize;
+    let scroll = app.scroll.min(rows.len().saturating_sub(height));
+    let end = (scroll + height).min(rows.len());
+    let lines: Vec<Line> = rows[scroll..end]
         .iter()
         .map(|row| {
             let mut style = base;
@@ -1107,11 +1103,7 @@ fn render_events(frame: &mut Frame, app: &App, layout: UiLayout) {
             Line::from(Span::styled(row.text.clone(), style))
         })
         .collect();
-    let scroll = app.scroll.min(u16::MAX as usize) as u16;
-    frame.render_widget(
-        Paragraph::new(Text::from(lines)).scroll((scroll, 0)),
-        layout.list,
-    );
+    frame.render_widget(Paragraph::new(Text::from(lines)), layout.list);
 }
 
 fn tail_fit(text: &str, width: usize) -> String {
@@ -1655,11 +1647,13 @@ mod tests {
     fn note_text_is_inside_uniform_padding() {
         let (mut app, path) = test_app("note-padding");
         let mut event = crate::model::Event::all_day(date(2026, 12, 24), 1, "Заметка");
-        event.description = Some("1".into());
+        crate::notes::save_note(
+            &crate::notes::notes_dir(&path),
+            &mut event,
+            "Текст".as_bytes(),
+        )
+        .unwrap();
         app.db.add(event).unwrap();
-        let notes = path.parent().unwrap().join("notes");
-        std::fs::create_dir_all(&notes).unwrap();
-        std::fs::write(notes.join("1"), "Текст").unwrap();
         app.set_screen(100, 24);
         app.set_selected_day(date(2026, 12, 24));
         let buffer = render_to_buffer(&app, 100, 24);
@@ -1677,16 +1671,13 @@ mod tests {
     #[test]
     fn note_column_renders_selected_event_note_and_disappears_when_narrow() {
         let (mut app, path) = test_app("note-column");
+        let notes = crate::notes::notes_dir(&path);
         let mut first = crate::model::Event::all_day(date(2026, 12, 24), 1, "Альфа");
-        first.description = Some("1".into());
+        crate::notes::save_note(&notes, &mut first, "Заметка первый".as_bytes()).unwrap();
         app.db.add(first).unwrap();
         let mut second = crate::model::Event::all_day(date(2026, 12, 24), 2, "Бета");
-        second.description = Some("2".into());
+        crate::notes::save_note(&notes, &mut second, "Заметка второй".as_bytes()).unwrap();
         app.db.add(second).unwrap();
-        let notes = path.parent().unwrap().join("notes");
-        std::fs::create_dir_all(&notes).unwrap();
-        std::fs::write(notes.join("1"), "Заметка первый").unwrap();
-        std::fs::write(notes.join("2"), "Заметка второй").unwrap();
         app.set_screen(100, 24);
         app.set_selected_day(date(2026, 12, 24));
         app.focus = Focus::Events;
@@ -1716,25 +1707,27 @@ mod tests {
     fn notified_note_renders_label_rule_and_body_in_panel_and_popup() {
         let (mut app, path) = test_app("notify-display");
         let mut event = crate::model::Event::all_day(date(2026, 12, 24), 1, "Событие");
-        event.description = Some("1".into());
+        crate::notes::save_note(
+            &crate::notes::notes_dir(&path),
+            &mut event,
+            "!15m\nПервая строка\nВторая строка".as_bytes(),
+        )
+        .unwrap();
         app.db.add(event).unwrap();
-        let notes = path.parent().unwrap().join("notes");
-        std::fs::create_dir_all(&notes).unwrap();
-        std::fs::write(notes.join("1"), "!00:15\nПервая строка\nВторая строка").unwrap();
         app.set_screen(100, 24);
         app.set_selected_day(date(2026, 12, 24));
         app.focus = Focus::Events;
 
         let panel = buffer_text(&render_to_buffer(&app, 100, 24));
         for needle in [
-            "Напоминание: 00:15",
+            "Напоминание: 15m",
             "────────────────",
             "Первая строка",
             "Вторая строка",
         ] {
             assert!(panel.contains(needle), "missing {needle:?} in\n{panel}");
         }
-        let label_at = panel.find("Напоминание: 00:15").unwrap();
+        let label_at = panel.find("Напоминание: 15m").unwrap();
         let rule_at = label_at + panel[label_at..].find("────────────────").unwrap();
         let body_at = label_at + panel[label_at..].find("Первая строка").unwrap();
         assert!(label_at < rule_at && rule_at < body_at, "{panel}");
@@ -1745,7 +1738,7 @@ mod tests {
         ));
         let popup = buffer_text(&render_to_buffer(&app, 100, 24));
         for needle in [
-            "Напоминание: 00:15",
+            "Напоминание: 15m",
             "────────────────",
             "Первая строка",
             "Вторая строка",
@@ -1755,7 +1748,7 @@ mod tests {
                 "missing {needle:?} in popup\n{popup}"
             );
         }
-        let label_at = popup.find("Напоминание: 00:15").unwrap();
+        let label_at = popup.find("Напоминание: 15m").unwrap();
         let rule_at = label_at + popup[label_at..].find("────────────────").unwrap();
         let body_at = label_at + popup[label_at..].find("Первая строка").unwrap();
         assert!(label_at < rule_at && rule_at < body_at, "{popup}");
@@ -1764,14 +1757,14 @@ mod tests {
 
     #[test]
     fn notified_note_selection_maps_to_body_source_only() {
-        let source = "!00:15\nBody text";
+        let source = "!15m\nBody text";
         let wrapped = wrap_display_note(source, 20, Locale::En);
         let texts: Vec<String> = wrapped
             .lines
             .iter()
             .map(|line| line.glyphs.iter().map(|g| g.text.as_str()).collect())
             .collect();
-        assert_eq!(texts[0], "Notify: 00:15");
+        assert_eq!(texts[0], "Notify: 15m");
         assert_eq!(texts[1], "────────────────────");
         assert_eq!(texts[2], "Body text");
         let start = note_anchor_at(&wrapped, 2, 0).unwrap();
@@ -1782,7 +1775,8 @@ mod tests {
         };
         assert_eq!(selection.text(source), "Body");
         let header = note_anchor_at(&wrapped, 0, 2).unwrap();
-        assert_eq!((header.start, header.end), (7, 7));
+        let body_start = source.find("Body").unwrap();
+        assert_eq!((header.start, header.end), (body_start, body_start));
     }
 
     #[test]
@@ -1854,11 +1848,13 @@ mod tests {
     fn note_selection_is_highlighted_with_reversed_cells() {
         let (mut app, path) = test_app("note-select-render");
         let mut event = crate::model::Event::all_day(date(2026, 12, 24), 1, "Событие");
-        event.description = Some("1".into());
+        crate::notes::save_note(
+            &crate::notes::notes_dir(&path),
+            &mut event,
+            "Выделенный текст".as_bytes(),
+        )
+        .unwrap();
         app.db.add(event).unwrap();
-        let notes = path.parent().unwrap().join("notes");
-        std::fs::create_dir_all(&notes).unwrap();
-        std::fs::write(notes.join("1"), "Выделенный текст").unwrap();
         app.set_screen(100, 24);
         app.set_selected_day(date(2026, 12, 24));
         let lay = layout(Rect::new(0, 0, 100, 24));
@@ -1908,11 +1904,13 @@ mod tests {
     fn noted_event_has_hash_and_enter_renders_thin_popup_with_note() {
         let (mut app, path) = test_app("popup");
         let mut event = crate::model::Event::all_day(date(2026, 12, 24), 1, "Заголовок");
-        event.description = Some("1".into());
+        crate::notes::save_note(
+            &crate::notes::notes_dir(&path),
+            &mut event,
+            "Текст заметки\nВторая строка".as_bytes(),
+        )
+        .unwrap();
         app.db.add(event).unwrap();
-        let notes = path.parent().unwrap().join("notes");
-        std::fs::create_dir_all(&notes).unwrap();
-        std::fs::write(notes.join("1"), "Текст заметки\nВторая строка").unwrap();
         app.set_screen(80, 24);
         app.set_selected_day(date(2026, 12, 24));
         app.focus = Focus::Events;

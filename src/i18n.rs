@@ -72,7 +72,7 @@ define_keys! {
     PromptEditStart => "Enter start date [YYYY-MM-DD] and/or time ([hh:mm] or [hhmm]):", "Введите дату [ГГГГ-ММ-ДД] и/или время ([чч:мм] или [ччмм]):";
     PromptEditEnd => "Enter end date (and/or time) or duration ('?' for input formats):", "Введите дату окончания (и/или время) или длительность ('?' — форматы ввода):";
     PromptEditEndHelp => "Date: YYYY-MM-DD (and/or time), year or month may be omitted. Time: hh:mm (hh: or :mm) or hhmm. Duration: +mm, +hh:mm, +??d??h??m.", "Дата: ГГГГ-ММ-ДД (и/или время), год или месяц можно опустить. Время: чч:мм (чч: или :мм) или ччмм. Длительность: +мм, +чч:мм, +??д??ч??м.";
-    PromptNotify => "Notify before (hh:mm):", "Напомнить за (чч:мм):";
+    PromptNotify => "Notify before (e.g. 1h2m)", "Напомнить за (например, 1h2m)";
     PromptImportPath => "Import from ICS (file path):", "Импорт из ICS (путь к файлу):";
     PromptExportOne => "Export to ICS (file path):", "Экспорт в ICS (путь к файлу):";
     PromptExportMarked => "Export marked events to ICS (file path):", "Экспорт отмеченных в ICS (путь к файлу):";
@@ -99,6 +99,7 @@ define_keys! {
     WorkerStopped => "Worker stopped (pid {})", "Воркер остановлен (pid {})";
     WorkerNotRunning => "Worker is not running", "Воркер не запущен";
     WorkerStopFailed => "could not stop worker: {}", "не удалось остановить воркер: {}";
+    WorkerDisabled => "notifications are disabled: [notify] command is empty in {}", "уведомления отключены: команда [notify] пуста в {}";
     ImportReadFailed => "Could not read {}: {}", "Не удалось прочитать {}: {}";
 
     ErrorStartBeforeEnd => "Invalid time: start time must come before end time!", "Недопустимое время: начало должно быть раньше окончания!";
@@ -107,6 +108,7 @@ define_keys! {
     ErrInvalidStart => "Invalid start time.", "Недопустимое время начала.";
     ErrInvalidDateTime => "Invalid date or time.", "Недопустимая дата или время.";
     ErrInvalidTimeDuration => "Invalid time or duration.", "Недопустимое время или длительность.";
+    ErrNotifyFormat => "Use format like 1h, 30m or 1h2m", "Используйте формат 1h, 30m или 1h2m";
     ErrInvalidDate => "Invalid date.", "Недопустимая дата.";
     ErrInvalidEndDate => "Invalid date: end time must come after start time.", "Недопустимая дата: время окончания должно быть позже времени начала.";
 
@@ -125,7 +127,7 @@ define_keys! {
     ErrInvalidNoteRef => "invalid note reference", "недопустимая ссылка на заметку";
     ErrRecurrenceInterval => "recurrence interval must be positive", "интервал повторения должен быть положительным";
 
-    ConfigCreated => "configuration file created at {}; fill in [caldav] settings", "файл конфигурации создан: {}; заполните настройки [caldav]";
+    ConfigCreated => "configuration file created at {}; review the [notify] and [caldav] settings", "файл конфигурации создан: {}; проверьте настройки [notify] и [caldav]";
     ConfigNoCaldav => "config file has no [caldav] section", "в файле конфигурации нет раздела [caldav]";
     ConfigPasswordCmdRun => "could not run password_cmd", "не удалось запустить password_cmd";
     ConfigPasswordCmdFailed => "password_cmd failed with status {}", "password_cmd завершилась со статусом {}";
@@ -155,7 +157,7 @@ define_keys! {
     UsageVersion => "print version", "показать версию";
     UsageStopWorker => "stop the background notification worker", "остановить фоновый воркер уведомлений";
 
-    CliUnknownOption => "unknown option: {}\n{}", "неизвестный параметр: {}\n{}";
+    CliUnknownOption => "unknown option: {}\n\n{}", "неизвестный параметр: {}\n\n{}";
     CliInvalidDate => "invalid date: {}", "недопустимая дата: {}";
     CliInvalidId => "invalid id: {}", "недопустимый id: {}";
     CliOptionNeedsFile => "option {} requires a file", "параметр {} требует файл";

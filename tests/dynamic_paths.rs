@@ -157,3 +157,42 @@ fn cli_usage_and_next_follow_the_locale() {
     assert!(next_ru.contains("Locale check"));
     let _ = fs::remove_dir_all(root);
 }
+
+#[test]
+fn invalid_option_preserves_multiline_usage() {
+    let root = temp_root("usage-error");
+    let out = run_binary(&root, "carcurse", &["--bogus"]);
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("unknown option: --bogus\n\nUsage\n  carcurse [OPTIONS]\n"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("\nOptions\n"), "{stderr}");
+    assert!(stderr.contains("\nExamples\n"), "{stderr}");
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn worker_reports_created_config_and_disabled_notifications() {
+    let root = temp_root("worker-config");
+    let out = run_binary(&root, "carcurse", &["--worker"]);
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("configuration file created at"), "{stderr}");
+    let config = root.join("config").join("carcurse").join("config.toml");
+    let text = fs::read_to_string(&config).unwrap();
+    assert!(
+        text.contains(
+            "[notify]\ncommand = \"notify-send \\\"$EVENT_TITLE\\\" \\\"$NOTIFY_MESSAGE\\\"\""
+        ),
+        "{text}"
+    );
+
+    fs::write(&config, "[notify]\ncommand = \"\"\n").unwrap();
+    let out = run_binary(&root, "carcurse", &["--worker"]);
+    assert!(out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("notifications are disabled"), "{stdout}");
+    let _ = fs::remove_dir_all(root);
+}

@@ -2,6 +2,7 @@
 
 Terminal calendar (Rust, ratatui): events, notes, reminders, iCalendar import/export, manual CalDAV sync.
 Data: `$XDG_DATA_HOME/ratcal/` (`apts`, `meta.toml`, `notes/`, `caldav-state.toml`, `worker.lock`).
+Notes live in `notes/` as one UUID-named file per event.
 Config: `$XDG_CONFIG_HOME/ratcal/config.toml`, created as a `0600` template on first use.
 Both directories follow the executable name.
 
@@ -30,9 +31,13 @@ Recurring events, notes (`DESCRIPTION`), UIDs and `LAST-MODIFIED` survive round-
 
 ## Reminders and configuration
 
-A note whose first line is `!<value>` notifies `<value>` before the event start; `<value>` uses the
-event duration syntax (`hh:mm`, minutes, `1h2m`). `!` sets it, and empty input removes the line while
-keeping the body. The note view shows the label, rule, then body; recurring occurrences expand 24 h.
+A note whose first line is `!<value>` notifies `<value>` before the event start; `<value>` accepts
+only `<H>h`, `<M>m` or `<H>h<M>m` (`H` 0..=48, `M` 0..=59) and is stored canonically (`!1h2m`).
+`!` sets it, empty input removes the line while keeping the body; old `!HH:MM` lines migrate on
+startup. The notification message is `<HH:MM> <description>`, then the note body up to 200 chars.
+Commands receive `NOTIFY_MESSAGE` (full message), `EVENT_TITLE`, `EVENT_START` (ISO 8601) and
+`EVENT_NOTE` (body only); a `{}` or `{message}` placeholder expands to the single-quoted message.
+The note view shows the label, rule, then body; recurring occurrences expand 24 h.
 
 ```toml
 [ui]
@@ -43,9 +48,9 @@ username = "user"
 password = "secret"           # or password_cmd = "pass show caldav" (takes priority)
 verify_tls = true             # false is insecure and logs a warning
 [notify]
-command = "notify-send 'Appointment' 'Upcoming appointment'"  # empty = disabled
+command = "notify-send \"$EVENT_TITLE\" \"$NOTIFY_MESSAGE\""  # empty = disabled
 ```
-`[notify] command` is run with `sh -c` (stdio detached, no placeholder substitution).
+`[notify] command` is run with `sh -c` (stdio detached) with the message variables above.
 The TUI starts one detached `--worker` process (hidden flag) per data directory when `command` is
 set; it holds `worker.lock`, survives TUI exit, polls `apts` and `notes/`, and fires each reminder
 once. The config is read at worker start, so run `ratcal --stop-worker` after changing it and the

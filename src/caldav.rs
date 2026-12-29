@@ -292,11 +292,9 @@ fn upsert_state(state: &mut StateStore, href: &str, etag: &str, uid: &str, hash:
 }
 
 fn read_note(db: &Db, event: &Event) -> Option<Vec<u8>> {
-    let token = event.description.as_deref()?;
-    if !notes::safe_token(token) {
-        return None;
-    }
-    fs::read(notes::notes_dir(db.path()).join(token)).ok()
+    notes::load_note(&notes::notes_dir(db.path()), event)
+        .ok()
+        .flatten()
 }
 
 fn fallback_key(event: &Event) -> String {

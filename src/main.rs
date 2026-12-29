@@ -27,6 +27,7 @@ mod model;
 mod next;
 mod note;
 mod notes;
+mod notify_time;
 mod recurrence;
 mod ui;
 mod worker;
@@ -219,11 +220,13 @@ fn main() {
         other => cl::run_command(other),
     });
     if let Err(err) = result {
-        eprintln!(
-            "{}: {}",
-            app::app_name(),
-            uui::sanitize_line(&format!("{err:#}"))
-        );
+        let message = format!("{err:#}");
+        let sanitized = message
+            .lines()
+            .map(uui::sanitize_line)
+            .collect::<Vec<_>>()
+            .join("\n");
+        eprintln!("{}: {}", app::app_name(), sanitized);
         std::process::exit(1);
     }
 }

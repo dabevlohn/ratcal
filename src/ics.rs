@@ -952,18 +952,15 @@ pub fn import_into_db(db: &mut Db, input: &str) -> Result<ImportSummary> {
 pub fn add_parsed_event(db: &mut Db, parsed: ParsedEvent) -> Result<usize> {
     let notes_dir = notes::notes_dir(db.path());
     let mut event = parsed.event;
+    event.description = None;
     if event.is_all_day() {
         let id = db.next_event_id();
         event.kind = ItemKind::AllDay { id };
     }
     let index = db.events().len();
     if let Some(note) = parsed.note {
-        let token = notes::event_note_token(&event, index);
-        if !token.is_empty() {
-            notes::save_note(&notes_dir, &token, note.as_bytes())
-                .with_context(|| format!("could not save note for imported event {index}"))?;
-            event.description = Some(token);
-        }
+        notes::save_note(&notes_dir, &mut event, note.as_bytes())
+            .with_context(|| format!("could not save note for imported event {index}"))?;
     }
     db.add(event)
 }
@@ -975,15 +972,19 @@ pub fn attach_note_for_index(
     event: &mut Event,
     note: Option<&str>,
 ) -> Result<()> {
+    let notes_dir = notes::notes_dir(db.path());
+    let existing_id = db
+        .event(index)
+        .and_then(notes::event_note_id)
+        .map(str::to_string);
     if let Some(note) = note {
-        let notes_dir = notes::notes_dir(db.path());
-        let token = notes::event_note_token(event, index);
-        if !token.is_empty() {
-            notes::save_note(&notes_dir, &token, note.as_bytes())
-                .with_context(|| format!("could not save note for event {index}"))?;
-            event.description = Some(token);
-        }
+        event.description = existing_id;
+        notes::save_note(&notes_dir, event, note.as_bytes())
+            .with_context(|| format!("could not save note for event {index}"))?;
     } else {
+        if let Some(old) = db.event(index) {
+            notes::delete_note(&notes_dir, old);
+        }
         event.description = None;
     }
     Ok(())
@@ -1146,11 +1147,7 @@ pub fn export_events(db: &mut Db, indices: &[usize]) -> Result<String> {
     let mut out = format!("BEGIN:VCALENDAR\nVERSION:2.0\nPRODID:{}\n", prodid());
     for index in ordered {
         let event = &db.events()[index];
-        let note = event
-            .description
-            .as_deref()
-            .filter(|token| notes::safe_token(token))
-            .and_then(|token| fs::read(notes_dir.join(token)).ok());
+        let note = notes::load_note(&notes_dir, event).ok().flatten();
         out.push_str(&encode_event(event, note.as_deref())?);
     }
     out.push_str("END:VCALENDAR\n");
@@ -1279,11 +1276,12 @@ mod tests {
         let (mut db, path) = temp_db("roundtrip");
         let date = NaiveDate::from_ymd_opt(2026, 12, 24).unwrap();
         let mut all_day = Event::all_day(date, 1, "Праздник, \"тест\"; \\");
-        all_day.description = Some("1".into());
         all_day.uid = Some("uid-1@example".into());
         all_day.last_modified = Some(Utc.with_ymd_and_hms(2026, 12, 20, 10, 11, 12).unwrap());
         let notes = crate::notes::notes_dir(&path);
-        crate::notes::save_note(&notes, "1", "Заметка\nвторая строка".as_bytes()).unwrap();
+        let source_id =
+            crate::notes::save_note(&notes, &mut all_day, "Заметка\nвторая строка".as_bytes())
+                .unwrap();
         db.add(all_day).unwrap();
 
         let mut recurring = Event::timed(
@@ -1319,6 +1317,20 @@ mod tests {
         let second = export_events(&mut db2, &[0, 1]).unwrap();
         assert_eq!(first, second);
         assert_eq!(db2.events()[0].uid.as_deref(), Some("uid-1@example"));
+        let imported_id = db2.events()[0]
+            .description
+            .clone()
+            .expect("imported note id");
+        assert!(crate::notes::is_note_id(&imported_id), "{imported_id}");
+        assert_ne!(imported_id, source_id);
+        assert_eq!(
+            fs::read_to_string(crate::notes::notes_dir(&path2).join(&imported_id)).unwrap(),
+            "Заметка\nвторая строка"
+        );
+        assert_eq!(
+            fs::read_to_string(notes.join(&source_id)).unwrap(),
+            "Заметка\nвторая строка"
+        );
         let _ = fs::remove_dir_all(path.parent().unwrap());
         let _ = fs::remove_dir_all(path2.parent().unwrap());
     }
