@@ -12,9 +12,11 @@ pub mod input;
 pub mod meta;
 pub mod model;
 pub mod next;
+pub mod note;
 pub mod notes;
 pub mod recurrence;
 pub mod ui;
+pub mod worker;
 
 pub use db::{Db, Occurrence};
 pub use model::{Event, Frequency, ItemKind, Recurrence};

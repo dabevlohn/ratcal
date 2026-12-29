@@ -32,6 +32,8 @@ pub enum Command {
     Export { select: ExportSelect, out: PathBuf },
     Next,
     Sync { dry_run: bool },
+    Worker,
+    StopWorker,
 }
 
 const USAGE_WIDTH: usize = 80;
@@ -96,7 +98,7 @@ fn usage_for(locale: i18n::Locale) -> String {
 
     out.push_str(i18n::tr(locale, Key::UsageOptionsHeading));
     out.push('\n');
-    let options: [(&str, Key); 11] = [
+    let options: [(&str, Key); 12] = [
         ("-i, --import FILE", Key::UsageImport),
         ("-x, --export", Key::UsageExport),
         ("--all", Key::UsageAll),
@@ -106,6 +108,7 @@ fn usage_for(locale: i18n::Locale) -> String {
         ("-n, --next", Key::UsageNext),
         ("--sync", Key::UsageSync),
         ("--dry-run", Key::UsageDryRun),
+        ("--stop-worker", Key::UsageStopWorker),
         ("-h, --help", Key::UsageHelp),
         ("-v, --version", Key::UsageVersion),
     ];
@@ -197,6 +200,8 @@ pub fn parse_args(args: &[String]) -> Result<Command> {
     let mut dry_run = false;
     let mut help = false;
     let mut version = false;
+    let mut worker_flag = false;
+    let mut stop_worker = false;
     let mut i = 0usize;
     while i < args.len() {
         let arg = &args[i];
@@ -206,6 +211,8 @@ pub fn parse_args(args: &[String]) -> Result<Command> {
             "-n" | "--next" => next_flag = true,
             "--sync" => sync_flag = true,
             "--dry-run" => dry_run = true,
+            "--worker" => worker_flag = true,
+            "--stop-worker" => stop_worker = true,
             "-i" | "--import" => {
                 i += 1;
                 let Some(v) = args.get(i) else {
@@ -267,12 +274,25 @@ pub fn parse_args(args: &[String]) -> Result<Command> {
     if version {
         return Ok(Command::Version);
     }
-    let modes = [import.is_some(), export, next_flag, sync_flag]
-        .into_iter()
-        .filter(|v| *v)
-        .count();
+    let modes = [
+        import.is_some(),
+        export,
+        next_flag,
+        sync_flag,
+        worker_flag,
+        stop_worker,
+    ]
+    .into_iter()
+    .filter(|v| *v)
+    .count();
     if modes > 1 {
         bail!("{}", t(Key::CliModesExclusive));
+    }
+    if worker_flag {
+        return Ok(Command::Worker);
+    }
+    if stop_worker {
+        return Ok(Command::StopWorker);
     }
     if let Some(file) = import {
         return Ok(Command::Import { file });
@@ -381,6 +401,8 @@ pub fn run_command(command: Command) -> Result<()> {
             Ok(())
         }
         Command::Sync { dry_run } => crate::caldav::run_cli_sync(dry_run),
+        Command::Worker => crate::worker::run_worker(),
+        Command::StopWorker => crate::worker::stop_worker(),
     }
 }
 
@@ -470,6 +492,7 @@ mod tests {
                 "-n, --next",
                 "--sync",
                 "--dry-run",
+                "--stop-worker",
                 "-h, --help",
                 "-v, --version",
             ] {

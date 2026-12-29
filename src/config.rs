@@ -27,7 +27,9 @@ fn template() -> String {
 # password_cmd = \"pass show caldav\"\n\
 # verify_tls = true\n\
 # [ui]\n\
-# middle_width = 36\n",
+# middle_width = 36\n\
+# [notify]\n\
+# command = \"notify-send 'Appointment' 'You have an appointment'\"\n",
         crate::app::app_name()
     )
 }
@@ -38,6 +40,14 @@ struct RawConfig {
     caldav: Option<RawCaldav>,
     #[serde(default)]
     ui: Option<RawUi>,
+    #[serde(default)]
+    notify: Option<RawNotify>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct RawNotify {
+    #[serde(default)]
+    command: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -126,6 +136,7 @@ impl CaldavConfig {
 pub struct Config {
     pub caldav: Option<CaldavConfig>,
     pub middle_width: u16,
+    pub notify_command: String,
 }
 
 /// Per-application configuration directory under the platform config root.
@@ -219,9 +230,11 @@ pub fn load_from(path: &Path) -> Result<Config> {
         .map(|ui| ui.middle_width)
         .unwrap_or(default_middle_width())
         .clamp(crate::ui::MIN_MIDDLE_WIDTH, crate::ui::MAX_MIDDLE_WIDTH);
+    let notify_command = raw.notify.map(|notify| notify.command).unwrap_or_default();
     Ok(Config {
         caldav,
         middle_width,
+        notify_command,
     })
 }
 
@@ -271,6 +284,8 @@ mod tests {
         assert!(text.contains("# verify_tls = true"));
         assert!(text.contains("# [ui]"));
         assert!(text.contains("# middle_width = 36"));
+        assert!(text.contains("# [notify]"));
+        assert!(text.contains("notify-send"));
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -336,6 +351,27 @@ mod tests {
             crate::ui::MIN_MIDDLE_WIDTH
         );
         assert_eq!(load_from(&path).unwrap().middle_width, 36);
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn notify_command_defaults_to_empty_and_parses_section() {
+        let path = temp_path("notify");
+        fs::write(&path, "").unwrap();
+        assert_eq!(load_from(&path).unwrap().notify_command, "");
+        fs::write(&path, "[notify]\n").unwrap();
+        assert_eq!(load_from(&path).unwrap().notify_command, "");
+        fs::write(&path, "[notify]\ncommand = \"\"\n").unwrap();
+        assert_eq!(load_from(&path).unwrap().notify_command, "");
+        fs::write(
+            &path,
+            "[notify]\ncommand = \"notify-send 'Appointment' 'Soon'\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            load_from(&path).unwrap().notify_command,
+            "notify-send 'Appointment' 'Soon'"
+        );
         let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 

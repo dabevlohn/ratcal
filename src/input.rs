@@ -154,20 +154,56 @@ pub fn parse_end(input: &str, start: NaiveDateTime) -> Result<NaiveDateTime> {
 }
 
 pub fn parse_duration(input: &str) -> Option<i64> {
+    parse_duration_mode(input, false)
+}
+
+/// Test-only parser with a seconds unit and `hh:mm:ss`, used by worker tests
+/// to schedule reminders within a few seconds.
+#[cfg(test)]
+pub fn parse_duration_test(input: &str) -> Option<i64> {
+    parse_duration_mode(input, true)
+}
+
+fn parse_field(value: &str) -> Option<i64> {
+    if value.is_empty() {
+        Some(0)
+    } else if value.chars().all(|c| c.is_ascii_digit()) {
+        value.parse().ok()
+    } else {
+        None
+    }
+}
+
+fn parse_duration_mode(input: &str, allow_seconds: bool) -> Option<i64> {
     let s = input.trim();
     if s.is_empty() {
         return None;
     }
     if s.contains(':') {
-        let (h, m) = s.split_once(':')?;
-        if m.contains(':')
-            || !h.chars().all(|c| c.is_ascii_digit())
-            || !m.chars().all(|c| c.is_ascii_digit())
-        {
+        let parts: Vec<&str> = s.split(':').collect();
+        if allow_seconds && parts.len() == 3 {
+            let h: i64 = if parts[0].is_empty() {
+                0
+            } else if parts[0].chars().all(|c| c.is_ascii_digit()) {
+                parts[0].parse().ok()?
+            } else {
+                return None;
+            };
+            let m = parse_field(parts[1])?;
+            let sec = parse_field(parts[2])?;
+            if m >= 60 || sec >= 60 {
+                return None;
+            }
+            return h
+                .checked_mul(3600)?
+                .checked_add(m.checked_mul(60)?)?
+                .checked_add(sec);
+        }
+        if parts.len() != 2 {
             return None;
         }
-        let h: i64 = if h.is_empty() { 0 } else { h.parse().ok()? };
-        let m: i64 = if m.is_empty() { 0 } else { m.parse().ok()? };
+        let h = parse_field(parts[0])?;
+        let m = parse_field(parts[1])?;
         if m >= 60 {
             return None;
         }
@@ -191,6 +227,7 @@ pub fn parse_duration(input: &str) -> Option<i64> {
             'd' => 86_400,
             'h' => 3_600,
             'm' => 60,
+            's' if allow_seconds => 1,
             _ => return None,
         };
         total = total.checked_add(value.checked_mul(mult)?)?;

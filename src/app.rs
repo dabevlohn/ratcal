@@ -10,8 +10,11 @@ use ratatui::layout::Rect;
 
 use crate::db::Db;
 use crate::i18n::{self, Key, Locale};
-use crate::input::{days_shift, parse_end, parse_start, parse_start_edit, shift_month, shift_year};
+use crate::input::{
+    days_shift, parse_duration, parse_end, parse_start, parse_start_edit, shift_month, shift_year,
+};
 use crate::model::{Event, duration_between};
+use crate::note;
 use crate::notes::{self, PendingNote};
 use crate::ui::{self, RowKind};
 
@@ -85,6 +88,9 @@ pub enum PromptKind {
         index: usize,
     },
     Move {
+        index: usize,
+    },
+    Notify {
         index: usize,
     },
     ImportPath,
@@ -411,6 +417,12 @@ impl App {
                 }
                 return;
             }
+            KeyCode::Char('!') if !ctrl => {
+                if self.focus == Focus::Events {
+                    self.begin_notify();
+                }
+                return;
+            }
             KeyCode::Char(' ') if !ctrl => {
                 if self.focus == Focus::Events
                     && let Some(key) = self.selected_occ
@@ -705,6 +717,31 @@ impl App {
                 ))
             }
         }
+    }
+
+    fn begin_notify(&mut self) {
+        if crate::ui::layout_with_width(self.screen, self.middle_width)
+            .note
+            .width
+            == 0
+        {
+            return;
+        }
+        let Some(key) = self.selected_occ else {
+            return;
+        };
+        let Some(event) = self.db.event(key.event_index) else {
+            return;
+        };
+        let existing = load_event_note(&self.db, event);
+        let current = note::parse_note(&existing).notify.unwrap_or_default();
+        self.start_prompt(
+            PromptKind::Notify {
+                index: key.event_index,
+            },
+            i18n::tr(self.locale, Key::PromptNotify),
+            current,
+        );
     }
 
     pub fn take_note_edit(&mut self) -> Option<PendingNote> {
@@ -1064,6 +1101,71 @@ impl App {
                     Err(err) => self.fail_prompt(prompt, err.to_string()),
                 }
             }
+            PromptKind::Notify { index } => {
+                let Some(event) = self.db.event(index).cloned() else {
+                    self.mode = Mode::Normal;
+                    return;
+                };
+                let notes_dir = notes::notes_dir(self.db.path());
+                let token = event
+                    .description
+                    .as_deref()
+                    .filter(|token| notes::safe_token(token))
+                    .map(str::to_string)
+                    .unwrap_or_else(|| notes::event_note_token(&event, index));
+                let path = notes_dir.join(&token);
+                let existing = match std::fs::read(&path) {
+                    Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
+                    Err(err) => {
+                        self.fail_prompt(
+                            prompt,
+                            i18n::trf(self.locale, Key::NoteReadFailed, &[&err.to_string()]),
+                        );
+                        return;
+                    }
+                };
+                let mut parts = note::parse_note(&existing);
+                let value = input.trim();
+                if value.is_empty() {
+                    if existing.is_empty() {
+                        self.mode = Mode::Normal;
+                        return;
+                    }
+                    parts.notify = None;
+                } else {
+                    if parse_duration(value).is_none() {
+                        self.fail_prompt(
+                            prompt,
+                            i18n::tr(self.locale, Key::ErrInvalidTimeDuration).into(),
+                        );
+                        return;
+                    }
+                    parts.notify = Some(value.to_string());
+                }
+                let built = note::build_note(&parts);
+                if built == existing {
+                    self.mode = Mode::Normal;
+                    return;
+                }
+                if let Err(err) = notes::save_note(&notes_dir, &token, built.as_bytes()) {
+                    self.fail_prompt(
+                        prompt,
+                        i18n::trf(self.locale, Key::NoteSaveFailed, &[&err.to_string()]),
+                    );
+                    return;
+                }
+                let mut event = event;
+                event.description = Some(token);
+                match self.db.update(index, event) {
+                    Ok(()) => {
+                        self.mode = Mode::Normal;
+                        self.message = None;
+                        self.refresh_after_mutation(None);
+                    }
+                    Err(err) => self.fail_prompt(prompt, err.to_string()),
+                }
+            }
             PromptKind::ImportPath => {
                 if input.trim().is_empty() {
                     self.mode = Mode::Normal;
@@ -1337,7 +1439,11 @@ impl App {
                 if lay.note.width > 0 && contains(lay.note, mouse.column, mouse.row) {
                     let inner = ui::note_inner(lay.note);
                     if inner.width > 0 && inner.height > 0 {
-                        let wrapped = ui::wrap_note(&self.note_text, inner.width as usize);
+                        let wrapped = ui::wrap_display_note(
+                            &self.note_text,
+                            inner.width as usize,
+                            self.locale,
+                        );
                         let max_scroll = wrapped.lines.len().saturating_sub(inner.height as usize);
                         let current = self.note_scroll.min(max_scroll);
                         self.note_scroll = if mouse.kind == MouseEventKind::ScrollDown {
@@ -1369,7 +1475,8 @@ impl App {
                 if inner.width == 0 || inner.height == 0 {
                     return;
                 }
-                let wrapped = ui::wrap_note(&self.note_text, inner.width as usize);
+                let wrapped =
+                    ui::wrap_display_note(&self.note_text, inner.width as usize, self.locale);
                 let max_scroll = wrapped.lines.len().saturating_sub(inner.height as usize);
                 let scroll = self.note_scroll.min(max_scroll);
                 let row = if mouse.row < inner.y {
@@ -1405,7 +1512,11 @@ impl App {
                         && inner.height > 0
                         && contains(inner, mouse.column, mouse.row)
                     {
-                        let wrapped = ui::wrap_note(&self.note_text, inner.width as usize);
+                        let wrapped = ui::wrap_display_note(
+                            &self.note_text,
+                            inner.width as usize,
+                            self.locale,
+                        );
                         let max_scroll = wrapped.lines.len().saturating_sub(inner.height as usize);
                         let scroll = self.note_scroll.min(max_scroll);
                         let row = scroll + (mouse.row - inner.y) as usize;
@@ -1974,6 +2085,89 @@ mod tests {
             "текст заметки"
         );
         assert!(app.message.as_deref().unwrap().contains("ошибкой"));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn notify_prompt_sets_and_removes_first_line_and_keeps_body() {
+        let (mut app, path) = test_app("notify-dialog");
+        app.db.add_all_day(date(2026, 12, 24), "Событие").unwrap();
+        app.set_selected_day(date(2026, 12, 24));
+        press(&mut app, KeyCode::Tab);
+        let notes = path.parent().unwrap().join("notes");
+
+        ch(&mut app, '!');
+        match &app.mode {
+            Mode::Prompt(prompt) => {
+                assert_eq!(prompt.message, "Напомнить за (чч:мм):");
+                assert_eq!(prompt.input, "");
+            }
+            _ => panic!("notify prompt did not open"),
+        }
+        text(&mut app, "00:15");
+        press(&mut app, KeyCode::Enter);
+        assert!(app.mode.is_normal());
+        assert_eq!(std::fs::read_to_string(notes.join("1")).unwrap(), "!00:15");
+        assert_eq!(app.db.events()[0].description.as_deref(), Some("1"));
+
+        std::fs::write(notes.join("1"), "!00:15\nBody\nsecond").unwrap();
+        ch(&mut app, '!');
+        match &app.mode {
+            Mode::Prompt(prompt) => assert_eq!(prompt.input, "00:15"),
+            _ => panic!("notify prompt did not open for edit"),
+        }
+        ctrl(&mut app, 'u');
+        press(&mut app, KeyCode::Enter);
+        assert!(app.mode.is_normal());
+        assert_eq!(
+            std::fs::read_to_string(notes.join("1")).unwrap(),
+            "Body\nsecond"
+        );
+
+        std::fs::write(notes.join("1"), "!00:15\nBody").unwrap();
+        ch(&mut app, '!');
+        ctrl(&mut app, 'u');
+        text(&mut app, "bad");
+        press(&mut app, KeyCode::Enter);
+        match &app.mode {
+            Mode::Prompt(prompt) => {
+                assert_eq!(
+                    prompt.error.as_deref(),
+                    Some("Недопустимое время или длительность.")
+                );
+            }
+            _ => panic!("invalid notify input should keep the prompt open"),
+        }
+        assert_eq!(
+            std::fs::read_to_string(notes.join("1")).unwrap(),
+            "!00:15\nBody"
+        );
+        press(&mut app, KeyCode::Esc);
+        assert!(app.mode.is_normal());
+        assert_eq!(
+            std::fs::read_to_string(notes.join("1")).unwrap(),
+            "!00:15\nBody"
+        );
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn notify_prompt_requires_events_focus_and_visible_note_column() {
+        let (mut app, path) = test_app("notify-focus");
+        app.db.add_all_day(date(2026, 12, 24), "Событие").unwrap();
+        app.set_selected_day(date(2026, 12, 24));
+
+        ch(&mut app, '!');
+        assert!(app.mode.is_normal());
+        press(&mut app, KeyCode::Tab);
+        app.set_screen(79, 24);
+        ch(&mut app, '!');
+        assert!(app.mode.is_normal());
+        app.set_screen(80, 24);
+        ch(&mut app, '!');
+        assert!(matches!(app.mode, Mode::Prompt(_)));
+        press(&mut app, KeyCode::Esc);
+        assert!(std::fs::read_to_string(path.parent().unwrap().join("notes/1")).is_err());
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 

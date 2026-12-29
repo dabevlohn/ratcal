@@ -25,9 +25,11 @@ mod input;
 mod meta;
 mod model;
 mod next;
+mod note;
 mod notes;
 mod recurrence;
 mod ui;
+mod worker;
 
 use app::App;
 use caldav as cd;
@@ -133,6 +135,7 @@ fn restore_terminal() {
 fn run() -> Result<()> {
     config::ensure_default()?;
     let cfg = config::load_default()?;
+    worker::ensure_running(&cfg.notify_command)?;
     let db = Db::open_default()?;
     let mut app = App::new(db);
     app.middle_width = cfg.middle_width;

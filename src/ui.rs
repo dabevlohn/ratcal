@@ -1,11 +1,11 @@
 use std::collections::{BTreeMap, HashSet};
 
 use chrono::{Datelike, Duration, NaiveDate, Timelike};
+use ratatui::Frame;
 use ratatui::layout::{Alignment, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, BorderType, Clear, Padding, Paragraph};
-use ratatui::Frame;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -19,7 +19,7 @@ pub const MIN_MIDDLE_WIDTH: u16 = 36;
 pub const MAX_MIDDLE_WIDTH: u16 = 80;
 pub const MIN_WIDTH: u16 = LEFT_WIDTH + MIN_MIDDLE_WIDTH;
 pub const MIN_HEIGHT: u16 = 12;
-const MIN_NOTE_WIDTH: u16 = 22;
+const MIN_NOTE_WIDTH: u16 = 21;
 const MIN_WIDTH_WITH_NOTE: u16 = 80;
 const CALENDAR_HEIGHT: u16 = 10;
 const CALENDAR_MARGIN: u16 = 1;
@@ -96,7 +96,7 @@ pub fn layout_with_width(area: Rect, middle_width: u16) -> UiLayout {
     let requested = middle_width.clamp(MIN_MIDDLE_WIDTH, MAX_MIDDLE_WIDTH);
     let remaining = available.saturating_sub(requested);
     // The note column is hidden below 80 columns and whenever it cannot keep
-    // its 22-column minimum. The middle column never shrinks below 36.
+    // its 21-column minimum. The middle column never shrinks below 36.
     let show_note = main.width >= MIN_WIDTH_WITH_NOTE && remaining >= MIN_NOTE_WIDTH;
     let (middle, note_width) = if show_note {
         (requested, remaining)
@@ -353,6 +353,50 @@ pub fn wrap_note(text: &str, width: usize) -> WrappedNote {
         }
     }
     push_wrapped(logical, logical_start, width, &mut lines);
+    WrappedNote { lines }
+}
+
+/// Wrap a note for display, including the rendered notification label and
+/// rule when present. Body glyphs keep source byte offsets into `source`;
+/// header glyphs map to the start of the body so they never enter a copy.
+pub fn wrap_display_note(source: &str, width: usize, locale: Locale) -> WrappedNote {
+    let parts = crate::note::parse_note(source);
+    if parts.notify.is_none() {
+        return wrap_note(source, width);
+    }
+    let width = width.max(1);
+    let header = if locale == i18n::current() {
+        crate::note::render_note(&parts, width)
+    } else {
+        crate::note::render_note_for(&parts, width, locale)
+    };
+    let body_start = source.len().saturating_sub(parts.body.len());
+    let mut lines = Vec::new();
+    for header_line in header.lines.iter().take(2) {
+        let text: String = header_line
+            .spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect();
+        for mut line in wrap_note(&text, width).lines {
+            line.source_start = body_start;
+            for glyph in &mut line.glyphs {
+                glyph.source_start = body_start;
+                glyph.source_end = body_start;
+            }
+            lines.push(line);
+        }
+    }
+    if !parts.body.is_empty() {
+        for mut line in wrap_note(&parts.body, width).lines {
+            line.source_start += body_start;
+            for glyph in &mut line.glyphs {
+                glyph.source_start += body_start;
+                glyph.source_end += body_start;
+            }
+            lines.push(line);
+        }
+    }
     WrappedNote { lines }
 }
 
@@ -999,15 +1043,25 @@ fn render_today(frame: &mut Frame, app: &App, area: Rect) {
             );
         }
     }
+    let text_y = area.y
+        + if can_show_digits {
+            digits.len() as u16
+        } else {
+            0
+        };
     for (index, line) in lines.iter().enumerate() {
         if index as u16 >= area.height {
+            break;
+        }
+        let y = text_y + index as u16;
+        if y >= area.y + area.height {
             break;
         }
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(line.clone(), base))),
             Rect {
                 x: area.x,
-                y: area.y + index as u16 + digits.len() as u16,
+                y,
                 width: area.width,
                 height: 1,
             },
@@ -1129,6 +1183,16 @@ fn note_line(line: &NoteLine, base: Style, selection: Option<(usize, usize)>) ->
     Line::from(spans)
 }
 
+fn title_line(text: impl Into<String>) -> Line<'static> {
+    let base = base_style();
+    Line::from(Span::styled(text.into(), base.add_modifier(Modifier::BOLD)))
+}
+
+fn bottom_title_fits(area_width: u16, text: &str) -> bool {
+    UnicodeWidthStr::width(text) <= area_width.saturating_sub(2) as usize
+}
+
+#[allow(clippy::too_many_arguments)]
 fn render_note_box(
     frame: &mut Frame,
     area: Rect,
@@ -1136,21 +1200,26 @@ fn render_note_box(
     note: &str,
     scroll: usize,
     selection: Option<NoteSelection>,
+    bottom_title: Option<&str>,
+    locale: Locale,
 ) {
     if area.width == 0 || area.height == 0 {
         return;
     }
     let base = base_style();
     let title = fit_left(title, area.width.saturating_sub(4) as usize);
-    let block = Block::bordered()
+    let mut block = Block::bordered()
         .border_type(BorderType::Plain)
         .padding(Padding::uniform(1))
         .border_style(base.fg(PALE_GREEN))
         .style(base)
-        .title(Span::styled(title, base.add_modifier(Modifier::BOLD)));
+        .title(title_line(title));
+    if let Some(name) = bottom_title.filter(|name| bottom_title_fits(area.width, name)) {
+        block = block.title_bottom(title_line(name).right_aligned());
+    }
     let inner = note_inner(area);
     let lines: Vec<Line<'static>> = if inner.width > 0 && inner.height > 0 {
-        let wrapped = wrap_note(note, inner.width as usize);
+        let wrapped = wrap_display_note(note, inner.width as usize, locale);
         let max_scroll = wrapped.lines.len().saturating_sub(inner.height as usize);
         let scroll = scroll.min(max_scroll);
         let range = selection.map(|selection| selection.range());
@@ -1180,6 +1249,7 @@ fn render_note_panel(frame: &mut Frame, app: &App, layout: UiLayout) {
         .and_then(|key| app.db.event(key.event_index))
         .map(|event| event.summary.as_str())
         .unwrap_or_else(|| i18n::tr(app.locale, Key::NoteTitle));
+    let app_name = crate::app::app_name();
     frame.render_widget(Clear, area);
     render_note_box(
         frame,
@@ -1188,10 +1258,12 @@ fn render_note_panel(frame: &mut Frame, app: &App, layout: UiLayout) {
         &app.note_text,
         app.note_scroll,
         app.note_selection,
+        Some(&app_name),
+        app.locale,
     );
 }
 
-fn render_view(frame: &mut Frame, view: &crate::app::ViewState, area: Rect) {
+fn render_view(frame: &mut Frame, view: &crate::app::ViewState, area: Rect, locale: Locale) {
     let width = (area.width.saturating_mul(3) / 4)
         .max(40)
         .min(area.width.saturating_sub(2));
@@ -1205,7 +1277,7 @@ fn render_view(frame: &mut Frame, view: &crate::app::ViewState, area: Rect) {
         height,
     };
     frame.render_widget(Clear, popup);
-    render_note_box(frame, popup, &view.title, &view.note, 0, None);
+    render_note_box(frame, popup, &view.title, &view.note, 0, None, None, locale);
 }
 
 pub fn render(frame: &mut Frame, app: &App) {
@@ -1236,7 +1308,7 @@ pub fn render(frame: &mut Frame, app: &App) {
     render_note_panel(frame, app, layout);
     render_bottom(frame, app, layout.hint);
     if let Mode::View(view) = &app.mode {
-        render_view(frame, view, area);
+        render_view(frame, view, area, app.locale);
     }
 }
 
@@ -1246,9 +1318,9 @@ mod tests {
     use crate::app::App;
     use crate::db::Db;
     use chrono::NaiveDate;
+    use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use ratatui::buffer::Buffer;
-    use ratatui::Terminal;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -1363,12 +1435,16 @@ mod tests {
             .collect();
         assert_eq!(selected_rows.first().unwrap().kind, RowKind::Border);
         assert_eq!(selected_rows.last().unwrap().kind, RowKind::Border);
-        assert!(selected_rows
-            .iter()
-            .any(|r| r.text.contains("Второй") && r.selected));
-        assert!(!rows
-            .iter()
-            .any(|r| r.day == date(2026, 12, 24) && r.kind == RowKind::Border));
+        assert!(
+            selected_rows
+                .iter()
+                .any(|r| r.text.contains("Второй") && r.selected)
+        );
+        assert!(
+            !rows
+                .iter()
+                .any(|r| r.day == date(2026, 12, 24) && r.kind == RowKind::Border)
+        );
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
@@ -1475,15 +1551,14 @@ mod tests {
             assert_eq!(lay.list.width, width - LEFT_WIDTH, "width {width}");
             assert!(lay.list.width >= MIN_MIDDLE_WIDTH, "width {width}");
         }
-        // At 80 columns the remaining 21 cells are below the 22-cell note
-        // minimum, so the note stays hidden until 81 columns.
+        // At 80 columns the remaining 21 cells meet the 21-cell note minimum.
         let at_80 = layout_with_width(Rect::new(0, 0, 80, 24), DEFAULT_MIDDLE_WIDTH);
-        assert_eq!(at_80.note.width, 0);
-        assert_eq!(at_80.list.width, 80 - LEFT_WIDTH);
+        assert_eq!(at_80.list.width, DEFAULT_MIDDLE_WIDTH);
+        assert_eq!(at_80.note.width, MIN_NOTE_WIDTH);
 
         let at_81 = layout_with_width(Rect::new(0, 0, 81, 24), DEFAULT_MIDDLE_WIDTH);
         assert_eq!(at_81.list.width, DEFAULT_MIDDLE_WIDTH);
-        assert_eq!(at_81.note.width, MIN_NOTE_WIDTH);
+        assert_eq!(at_81.note.width, MIN_NOTE_WIDTH + 1);
 
         let configured_wide = layout_with_width(Rect::new(0, 0, 130, 24), 80);
         assert_eq!(configured_wide.list.width, 80);
@@ -1555,7 +1630,8 @@ mod tests {
         app.db.add_all_day(date(2026, 12, 24), "Сегодня").unwrap();
         app.set_screen(80, 24);
         let ru = buffer_text(&render_to_buffer(&app, 80, 24));
-        assert!(ru.contains("сегодня 24 декабря 2026"), "{ru}");
+        assert!(ru.contains("сегодня"), "{ru}");
+        assert!(ru.contains("24 декабря 2026"), "{ru}");
         assert!(ru.contains("событий: 1"), "{ru}");
         let digit = crate::bigdigits::render(24);
         for row in &digit {
@@ -1563,12 +1639,14 @@ mod tests {
         }
         app.locale = Locale::En;
         let en = buffer_text(&render_to_buffer(&app, 80, 24));
-        assert!(en.contains("today 24 December 2026"), "{en}");
+        assert!(en.contains("today"), "{en}");
+        assert!(en.contains("24 December 2026"), "{en}");
         assert!(en.contains("events: 1"), "{en}");
 
         app.set_screen(80, 18);
         let small = buffer_text(&render_to_buffer(&app, 80, 18));
-        assert!(small.contains("today 24 December 2026"), "{small}");
+        assert!(small.contains("today"), "{small}");
+        assert!(small.contains("24 December 2026"), "{small}");
         assert!(!small.contains(&crate::bigdigits::render(24)[0]), "{small}");
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
@@ -1627,11 +1705,129 @@ mod tests {
 
         app.set_screen(80, 24);
         let at_80 = buffer_text(&render_to_buffer(&app, 80, 24));
-        assert!(!at_80.contains("Заметка второй"), "{at_80}");
+        assert!(at_80.contains("Заметка второй"), "{at_80}");
         app.set_screen(79, 24);
         let narrow = buffer_text(&render_to_buffer(&app, 79, 24));
         assert!(!narrow.contains("Заметка второй"), "{narrow}");
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn notified_note_renders_label_rule_and_body_in_panel_and_popup() {
+        let (mut app, path) = test_app("notify-display");
+        let mut event = crate::model::Event::all_day(date(2026, 12, 24), 1, "Событие");
+        event.description = Some("1".into());
+        app.db.add(event).unwrap();
+        let notes = path.parent().unwrap().join("notes");
+        std::fs::create_dir_all(&notes).unwrap();
+        std::fs::write(notes.join("1"), "!00:15\nПервая строка\nВторая строка").unwrap();
+        app.set_screen(100, 24);
+        app.set_selected_day(date(2026, 12, 24));
+        app.focus = Focus::Events;
+
+        let panel = buffer_text(&render_to_buffer(&app, 100, 24));
+        for needle in [
+            "Напоминание: 00:15",
+            "────────────────",
+            "Первая строка",
+            "Вторая строка",
+        ] {
+            assert!(panel.contains(needle), "missing {needle:?} in\n{panel}");
+        }
+        let label_at = panel.find("Напоминание: 00:15").unwrap();
+        let rule_at = label_at + panel[label_at..].find("────────────────").unwrap();
+        let body_at = label_at + panel[label_at..].find("Первая строка").unwrap();
+        assert!(label_at < rule_at && rule_at < body_at, "{panel}");
+
+        app.handle_key(crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Enter,
+            crossterm::event::KeyModifiers::NONE,
+        ));
+        let popup = buffer_text(&render_to_buffer(&app, 100, 24));
+        for needle in [
+            "Напоминание: 00:15",
+            "────────────────",
+            "Первая строка",
+            "Вторая строка",
+        ] {
+            assert!(
+                popup.contains(needle),
+                "missing {needle:?} in popup\n{popup}"
+            );
+        }
+        let label_at = popup.find("Напоминание: 00:15").unwrap();
+        let rule_at = label_at + popup[label_at..].find("────────────────").unwrap();
+        let body_at = label_at + popup[label_at..].find("Первая строка").unwrap();
+        assert!(label_at < rule_at && rule_at < body_at, "{popup}");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn notified_note_selection_maps_to_body_source_only() {
+        let source = "!00:15\nBody text";
+        let wrapped = wrap_display_note(source, 20, Locale::En);
+        let texts: Vec<String> = wrapped
+            .lines
+            .iter()
+            .map(|line| line.glyphs.iter().map(|g| g.text.as_str()).collect())
+            .collect();
+        assert_eq!(texts[0], "Notify: 00:15");
+        assert_eq!(texts[1], "────────────────────");
+        assert_eq!(texts[2], "Body text");
+        let start = note_anchor_at(&wrapped, 2, 0).unwrap();
+        let end = note_anchor_at(&wrapped, 2, 3).unwrap();
+        let selection = NoteSelection {
+            anchor: start,
+            cursor: end,
+        };
+        assert_eq!(selection.text(source), "Body");
+        let header = note_anchor_at(&wrapped, 0, 2).unwrap();
+        assert_eq!((header.start, header.end), (7, 7));
+    }
+
+    #[test]
+    fn note_box_bottom_title_uses_title_style_and_drops_when_narrow() {
+        let render_bottom = |width: u16, height: u16, bottom: Option<&str>| {
+            let backend = TestBackend::new(width, height);
+            let mut terminal = Terminal::new(backend).unwrap();
+            terminal
+                .draw(|frame| {
+                    render_note_box(
+                        frame,
+                        Rect::new(0, 0, width, height),
+                        "Note",
+                        "",
+                        0,
+                        None,
+                        bottom,
+                        Locale::En,
+                    );
+                })
+                .unwrap();
+            terminal.backend().buffer().clone()
+        };
+        for width in [21, 141] {
+            let buffer = render_bottom(width, 10, Some("ratcal"));
+            let bottom_row: String = (0..width).map(|x| buffer[(x, 9)].symbol()).collect();
+            assert!(bottom_row.contains("ratcal"), "row={bottom_row:?}");
+            let name_column = bottom_row[..bottom_row.find("ratcal").unwrap()]
+                .chars()
+                .count() as u16;
+            assert!(
+                name_column + 6 >= width - 2,
+                "title is not right-aligned: {bottom_row:?}"
+            );
+            let cell = &buffer[(name_column, 9)];
+            assert!(cell.modifier.contains(Modifier::BOLD));
+            let top_cell = &buffer[(1, 0)];
+            assert_eq!(cell.fg, top_cell.fg);
+        }
+        let dropped = render_bottom(7, 5, Some("ratcal"));
+        let dropped_text = buffer_text(&dropped);
+        assert!(!dropped_text.contains("ratcal"), "{dropped_text}");
+        assert!(!bottom_title_fits(7, "ratcal"));
+        assert!(bottom_title_fits(21, "ratcal"));
+        assert!(!bottom_title_fits(21, "ratcal-with-a-long-name"));
     }
 
     #[test]
