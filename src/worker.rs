@@ -201,15 +201,18 @@ impl Worker {
     }
 
     #[cfg(test)]
-    fn run_until(&mut self, stop_at: DateTime<Local>) {
-        while Local::now() < stop_at {
+    fn run_until(&mut self, stop: &std::sync::atomic::AtomicBool, deadline: DateTime<Local>) {
+        while !stop.load(std::sync::atomic::Ordering::Relaxed) && Local::now() < deadline {
             let now = Local::now();
             let wait = self
                 .tick(now)
                 .unwrap_or(Duration::from_secs(1))
                 .min(Duration::from_secs(1));
-            let remaining = stop_at - Local::now();
+            let remaining = deadline - Local::now();
             let wait = wait.min(remaining.to_std().unwrap_or_default());
+            if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                break;
+            }
             std::thread::park_timeout(wait);
         }
     }
@@ -677,9 +680,11 @@ mod tests {
         let marker = dir.join("marker");
         let command = marker_command(&marker);
         let db_path_worker = db_path.clone();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_worker = std::sync::Arc::clone(&stop);
         let handle = std::thread::spawn(move || {
             let mut worker = Worker::new(&db_path_worker, command).unwrap();
-            worker.run_until(Local::now() + chrono::Duration::seconds(6));
+            worker.run_until(&stop_worker, Local::now() + chrono::Duration::seconds(30));
         });
         std::thread::sleep(Duration::from_millis(100));
 
@@ -710,6 +715,8 @@ mod tests {
         db.update(0, edited).unwrap();
         std::thread::sleep(Duration::from_millis(1500));
         assert_eq!(std::fs::read(&marker).unwrap(), b"xx");
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        handle.thread().unpark();
         let _ = handle.join();
         let _ = std::fs::remove_dir_all(&dir);
     }
