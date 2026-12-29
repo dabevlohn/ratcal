@@ -354,7 +354,7 @@ pub fn export_indices(db: &Db, select: &ExportSelect) -> Vec<usize> {
 }
 
 pub fn run_command(command: Command) -> Result<()> {
-    if !matches!(&command, Command::Help | Command::Version) {
+    if !matches!(&command, Command::Help | Command::Version | Command::Worker) {
         crate::config::ensure_default()?;
     }
     match command {

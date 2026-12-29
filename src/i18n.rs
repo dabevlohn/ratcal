@@ -99,6 +99,7 @@ define_keys! {
     WorkerStopped => "Worker stopped (pid {})", "Воркер остановлен (pid {})";
     WorkerNotRunning => "Worker is not running", "Воркер не запущен";
     WorkerStopFailed => "could not stop worker: {}", "не удалось остановить воркер: {}";
+    WorkerDisabled => "notifications are disabled: [notify] command is empty in {}", "уведомления отключены: команда [notify] пуста в {}";
     ImportReadFailed => "Could not read {}: {}", "Не удалось прочитать {}: {}";
 
     ErrorStartBeforeEnd => "Invalid time: start time must come before end time!", "Недопустимое время: начало должно быть раньше окончания!";
@@ -126,7 +127,7 @@ define_keys! {
     ErrInvalidNoteRef => "invalid note reference", "недопустимая ссылка на заметку";
     ErrRecurrenceInterval => "recurrence interval must be positive", "интервал повторения должен быть положительным";
 
-    ConfigCreated => "configuration file created at {}; fill in [caldav] settings", "файл конфигурации создан: {}; заполните настройки [caldav]";
+    ConfigCreated => "configuration file created at {}; review the [notify] and [caldav] settings", "файл конфигурации создан: {}; проверьте настройки [notify] и [caldav]";
     ConfigNoCaldav => "config file has no [caldav] section", "в файле конфигурации нет раздела [caldav]";
     ConfigPasswordCmdRun => "could not run password_cmd", "не удалось запустить password_cmd";
     ConfigPasswordCmdFailed => "password_cmd failed with status {}", "password_cmd завершилась со статусом {}";
@@ -156,7 +157,7 @@ define_keys! {
     UsageVersion => "print version", "показать версию";
     UsageStopWorker => "stop the background notification worker", "остановить фоновый воркер уведомлений";
 
-    CliUnknownOption => "unknown option: {}\n{}", "неизвестный параметр: {}\n{}";
+    CliUnknownOption => "unknown option: {}\n\n{}", "неизвестный параметр: {}\n\n{}";
     CliInvalidDate => "invalid date: {}", "недопустимая дата: {}";
     CliInvalidId => "invalid id: {}", "недопустимый id: {}";
     CliOptionNeedsFile => "option {} requires a file", "параметр {} требует файл";

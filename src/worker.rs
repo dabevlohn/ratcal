@@ -447,9 +447,29 @@ fn acquire_worker_lock(path: &Path) -> Result<Option<WorkerLock>> {
 
 #[cfg(unix)]
 pub fn run_worker() -> Result<()> {
-    let cfg = config::load_default()?;
+    let config_path = config::default_config_path()?;
+    if !config_path.exists() {
+        config::create_template(&config_path)?;
+        bail!(
+            "{}",
+            i18n::trf(
+                i18n::current(),
+                Key::ConfigCreated,
+                &[&config_path.display().to_string()]
+            )
+        );
+    }
+    let cfg = config::load_from(&config_path)?;
     let command = cfg.notify_command;
     if command.trim().is_empty() {
+        println!(
+            "{}",
+            i18n::trf(
+                i18n::current(),
+                Key::WorkerDisabled,
+                &[&config_path.display().to_string()]
+            )
+        );
         return Ok(());
     }
     let db_path = Db::default_path()?;

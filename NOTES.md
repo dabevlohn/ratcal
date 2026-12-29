@@ -56,3 +56,4 @@
 - S1: legacy migration backups are `0700` directories with `0600` files copied
   through `create_new`; worker `{}`/`{message}` substitution is single-pass so
   inserted message text is never rescanned.
+- F1: first-run config template now includes an active `[notify]` block with the recommended `notify-send` command; `--worker` on missing config creates the template and reports it instead of exiting silently, and reports an empty `[notify] command`; CLI errors preserve multiline usage output.

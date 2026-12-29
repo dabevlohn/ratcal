@@ -28,8 +28,8 @@ fn template() -> String {
 # verify_tls = true\n\
 # [ui]\n\
 # middle_width = 36\n\
-# [notify]\n\
-# command = \"notify-send \\\"$EVENT_TITLE\\\" \\\"$NOTIFY_MESSAGE\\\"\"\n",
+[notify]\n\
+command = \"notify-send \\\"$EVENT_TITLE\\\" \\\"$NOTIFY_MESSAGE\\\"\"\n",
         crate::app::app_name()
     )
 }
@@ -284,12 +284,10 @@ mod tests {
         assert!(text.contains("# verify_tls = true"));
         assert!(text.contains("# [ui]"));
         assert!(text.contains("# middle_width = 36"));
-        assert!(text.contains("# [notify]"));
-        assert!(
-            text.contains(
-                "# command = \"notify-send \\\"$EVENT_TITLE\\\" \\\"$NOTIFY_MESSAGE\\\"\""
-            )
-        );
+        assert!(text.contains("\n[notify]\n"));
+        assert!(text.contains(
+            "[notify]\ncommand = \"notify-send \\\"$EVENT_TITLE\\\" \\\"$NOTIFY_MESSAGE\\\"\""
+        ));
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
